@@ -113,3 +113,8 @@ HANDOFF.md                      开发与验收交接记录
 - [Harmony](https://github.com/pardeike/Harmony) — 运行时补丁
 - [UnityModManager](https://www.nexusmods.com/site/mods/21) — Mod 加载器
 - ADOFAI 社区与各类 Mod 的公开实现
+
+
+## Star 历史
+
+[![Star History Chart](https://api.star-history.com/svg?repos=LingFengZZZ/AdofaiLAN-Online&type=Date&theme=dark)](https://star-history.com/#LingFengZZZ/AdofaiLAN-Online&Date)
