@@ -1,0 +1,25 @@
+# 构建中间产物
+obj/
+bin/
+.vs/
+*.user
+*.cache
+
+# 历史发布包（发布走 GitHub Releases，不进版本库）
+dist/*.zip
+
+# 系统与编辑器杂项
+Thumbs.db
+desktop.ini
+.DS_Store
+*.log
+
+# 临时目录
+.tmp/
+
+# 上传工具目录（仅本机使用）
+上传github/
+
+# 第三方二进制（见 src/libs/README.md）
+src/libs/*.dll
+src/libs/pub/
