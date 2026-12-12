@@ -7,23 +7,26 @@ namespace AdofaiLANOnline
     internal sealed partial class LobbyUI
     {
         private const float Glass = 0.50f;
-        private const float ControlGlass = Glass;
-        private const float CardCorner = 22f;
-        private const float ControlCorner = 12f;
-        private const float ScrimAlpha = 1f;
-        private static readonly Color Ink = new Color(0.95f, 0.965f, 0.985f);
-        private static readonly Color Muted = new Color(0.62f, 0.68f, 0.78f);
-        private static readonly Color Accent = new Color(0.50f, 0.82f, 1f);
-        private static readonly Color Alert = new Color(1f, 0.62f, 0.55f);
-        /// <summary>压暗彩色壁纸，使半透明面板的观感不再随壁纸明暗漂移。</summary>
-        private static readonly Color VeilColor = new Color(0.025f, 0.03f, 0.055f, 0.50f);
-        private static readonly Color ShellColor = new Color(0.02f, 0.03f, 0.05f, Glass);
-        private static readonly Color CardColor = new Color(0.16f, 0.18f, 0.24f, Glass);
-        private static readonly Color ControlColor = new Color(0.11f, 0.125f, 0.17f, ControlGlass);
-        private static readonly Color FieldColor = new Color(0.03f, 0.035f, 0.055f, ControlGlass);
-        private static readonly Color ActionColor = new Color(0.20f, 0.45f, 0.78f, ControlGlass);
-        /// <summary>统一的模态遮罩，替代此前设置面板 1.0、结算页 0.68 的两套透明度。</summary>
-        private static readonly Color ScrimColor = new Color(0.015f, 0.02f, 0.035f, ScrimAlpha);
+        private const float ControlGlass = 0.66f;
+        private const float FieldGlass = 0.56f;
+        private const float CardCorner = 18f;
+        private const float ControlCorner = 10f;
+        private const float MeterHeight = 8f, MeterWidth = 445f;
+        private static Color Gray(float value, float alpha = 1f) => new Color(value, value, value, alpha);
+        internal static readonly Color Ink = new Color(.94f, .96f, 1f);
+        internal static readonly Color Muted = new Color(.62f, .70f, .82f);
+        internal static readonly Color Accent = new Color(.48f, .82f, 1f);
+        private static readonly Color ActionInk = new Color(.38f, .88f, 1f);
+        private static readonly Color Alert = new Color(1f, .46f, .48f);
+        private static readonly Color VeilColor = new Color(.012f, .018f, .045f, .32f);
+        internal static readonly Color ShellColor = new Color(.018f, .026f, .065f, .38f);
+        internal static readonly Color CardColor = new Color(.045f, .075f, .15f, Glass);
+        internal static readonly Color ControlColor = new Color(.065f, .11f, .20f, ControlGlass);
+        internal static readonly Color FieldColor = new Color(.012f, .028f, .075f, FieldGlass);
+        internal static readonly Color ActionColor = new Color(.08f, .31f, .48f, ControlGlass);
+        private static readonly Color ScrimColor = new Color(.006f, .012f, .03f, .46f);
+        private Sprite _capsule;
+        private Texture2D _capsuleTexture;
         private Font _font;
         private Sprite _rounded;
         private Sprite _roundedSmall;
@@ -37,11 +40,11 @@ namespace AdofaiLANOnline
             _font = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "Arial" }, 24);
             _rounded = BuildRounded(CardCorner, out _roundedTexture);
             _roundedSmall = BuildRounded(ControlCorner, out _roundedSmallTexture);
+            _capsule = BuildRounded(MeterHeight / 2f, out _capsuleTexture, (int)MeterHeight + 2);
         }
 
-        private static Sprite BuildRounded(float radius, out Texture2D texture)
+        private static Sprite BuildRounded(float radius, out Texture2D texture, int size = 64)
         {
-            const int size = 64;
             var pixels = new Color32[size * size];
             for (int y = 0; y < size; y++)
             for (int x = 0; x < size; x++)
@@ -89,7 +92,22 @@ namespace AdofaiLANOnline
             image.type = Image.Type.Sliced;
             image.color = color;
             image.raycastTarget = false;
+            var outline = image.gameObject.AddComponent<Outline>();
+            outline.effectColor = new Color(.53f, .80f, 1f, .035f);
+            outline.effectDistance = new Vector2(1f, -1f);
             return image;
+        }
+
+        private RectTransform MeterPart(string name, Transform parent, float y, Color color)
+        {
+            var rect = Node(name, parent);
+            Place(rect, 0, y, MeterWidth, MeterHeight);
+            var image = rect.gameObject.AddComponent<Image>();
+            image.sprite = _capsule;
+            image.type = Image.Type.Sliced;
+            image.color = color;
+            image.raycastTarget = false;
+            return rect;
         }
 
         private Text Copy(string value, Transform parent, float x, float y, float width, float height, int size,
@@ -115,7 +133,7 @@ namespace AdofaiLANOnline
             Action action, bool primary = false)
         {
             var button = ClickSurface(caption, parent, x, y, width, height, action, primary);
-            var text = Copy(caption, button.transform, 0, 0, 0, 0, 19, primary ? Accent : Ink, TextAnchor.MiddleCenter, true);
+            var text = Copy(caption, button.transform, 0, 0, 0, 0, 17, primary ? ActionInk : Ink, TextAnchor.MiddleCenter, true);
             Fill(text.rectTransform, 10, 0, 10, 0);
             return button;
         }
@@ -124,8 +142,7 @@ namespace AdofaiLANOnline
             Action action, bool primary = false)
         {
             var image = Surface(name, parent, primary ? ActionColor : ControlColor, x, y, width, height);
-            // Cards keep the 22px corner; controls use a tighter 12px corner so a 44px-high
-            // button does not render as a pill.
+            // Every button uses the same control sprite and corner radius.
             if (_roundedSmall != null) image.sprite = _roundedSmall;
             image.raycastTarget = true;
             var button = image.gameObject.AddComponent<Button>();
@@ -133,10 +150,10 @@ namespace AdofaiLANOnline
             var colors = button.colors;
             // Selectable multiplies the image tint; keep its alpha at 1 so the image stays at Glass.
             colors.normalColor = Color.white;
-            colors.highlightedColor = new Color(1.12f, 1.12f, 1.12f, 1f);
+            colors.highlightedColor = new Color(1.16f, 1.16f, 1.16f, 1f);
             colors.selectedColor = colors.highlightedColor;
-            colors.pressedColor = new Color(0.82f, 0.82f, 0.82f, 1f);
-            colors.disabledColor = new Color(0.58f, 0.61f, 0.68f, 1f);
+            colors.pressedColor = Gray(.80f);
+            colors.disabledColor = Gray(.58f);
             colors.colorMultiplier = 1f;
             colors.fadeDuration = 0f;
             button.colors = colors;
@@ -155,7 +172,7 @@ namespace AdofaiLANOnline
                     font = _font,
                     fontSize = 19,
                     fontStyle = FontStyle.Bold,
-                    border = new RectOffset(22, 22, 22, 22),
+                    border = new RectOffset((int)ControlCorner, (int)ControlCorner, (int)ControlCorner, (int)ControlCorner),
                     padding = new RectOffset(8, 8, 4, 4),
                     wordWrap = false
                 };
@@ -185,7 +202,7 @@ namespace AdofaiLANOnline
 
         private void SetButtonState(GUIStyleState state)
         {
-            state.background = _roundedTexture;
+            state.background = _roundedSmallTexture;
             state.textColor = Ink;
         }
 
@@ -198,15 +215,18 @@ namespace AdofaiLANOnline
             bool multiline = false)
         {
             var image = Surface(name, parent, FieldColor, x, y, width, height);
+            image.sprite = _roundedSmall;
+            image.type = Image.Type.Sliced;
             image.raycastTarget = true;
             var field = image.gameObject.AddComponent<InputField>();
             var anchor = multiline ? TextAnchor.UpperLeft : TextAnchor.MiddleLeft;
-            var placeholder = Copy(hint, image.transform, 0, 0, 0, 0, 19, Muted, anchor);
-            var value = Copy("", image.transform, 0, 0, 0, 0, 19, Ink, anchor);
+            var placeholder = Copy(hint, image.transform, 0, 0, 0, 0, 17, Muted, anchor);
+            var value = Copy("", image.transform, 0, 0, 0, 0, 17, Ink, anchor);
             int verticalInset = multiline ? 9 : 0;
             Fill(placeholder.rectTransform, 15, verticalInset, 15, verticalInset);
             Fill(value.rectTransform, 15, verticalInset, 15, verticalInset);
             field.targetGraphic = image;
+            field.selectionColor = new Color(.35f, .78f, 1f, .32f);
             var colors = field.colors;
             colors.fadeDuration = 0f;
             field.colors = colors;

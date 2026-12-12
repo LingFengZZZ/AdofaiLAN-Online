@@ -14,7 +14,7 @@ namespace AdofaiLANOnline
     {
         internal const long MaxCompressedBytes = 128L * 1024 * 1024;
         internal const long MaxExpandedBytes = 512L * 1024 * 1024;
-        private const long MaxChartBytes = 16L * 1024 * 1024;
+        private const long MaxChartBytes = ChartSelection.MaxChartBytes;
         private const int MaxEntries = 2048;
         private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
         private static readonly HashSet<string> AssetKeys = new HashSet<string>(Names)
@@ -204,15 +204,22 @@ namespace AdofaiLANOnline
 
         private static SortedSet<string> References(byte[] bytes, string root, CancellationToken token)
         {
-            JObject chart;
-            using (var reader = new JsonTextReader(new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false, true)))
-                { MaxDepth = 64, DateParseHandling = DateParseHandling.None })
-            {
-                chart = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-                while (reader.Read()) if (reader.TokenType != JsonToken.Comment) throw new InvalidDataException("Invalid chart JSON.");
-                if (!(chart["settings"] is JObject)) throw new InvalidDataException("Invalid chart settings.");
-            }
+            // Both sender and receiver use the same chart-only fallback. Keep file and ZIP checks outside it.
+            token.ThrowIfCancellationRequested();
             var assets = new SortedSet<string>(Names);
+            JObject chart;
+            try
+            {
+                using (var reader = new JsonTextReader(new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false, true)))
+                    { MaxDepth = 64, DateParseHandling = DateParseHandling.None })
+                {
+                    chart = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+                    while (reader.Read()) if (reader.TokenType != JsonToken.Comment) return assets;
+                    if (!(chart["settings"] is JObject)) return assets;
+                }
+            }
+            catch (JsonException) { return assets; }
+            catch (DecoderFallbackException) { return assets; }
             foreach (var node in chart.Descendants())
             {
                 token.ThrowIfCancellationRequested();
@@ -225,8 +232,10 @@ namespace AdofaiLANOnline
                 var name = SafeName(value.Replace('\\', '/'));
                 if (!AssetExtensions.Contains(extension)) throw new InvalidDataException("Unsupported local asset.");
                 var path = Under(root, name);
-                CheckPath(path);
-                if (!File.Exists(path)) throw new InvalidDataException("Missing local asset.");
+                // Missing media is optional. Still reject linked paths and unsafe archive entries.
+                try { CheckPath(path); }
+                catch (FileNotFoundException) { continue; }
+                catch (DirectoryNotFoundException) { continue; }
                 assets.Add(name);
                 if (assets.Count >= MaxEntries) throw new InvalidDataException("Asset count limit exceeded.");
             }

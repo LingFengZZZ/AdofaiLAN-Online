@@ -16,12 +16,10 @@ namespace AdofaiLANOnline
         public int MaxPlayers { get; set; } = 8;
     }
 
-    /// <summary>
-    /// Editable room metadata. The chart comes from the .adofai file read at creation time, and the
-    /// listening port, chart path and chart hash are all fixed then, so none of them appear here.
-    /// </summary>
     internal sealed class RoomSettings
     {
+        // Null keeps the current chart. Local paths never go on the wire.
+        internal ChartDetails Chart { get; set; }
         public string Name { get; set; }
         public string Description { get; set; }
         /// <summary>null = 保持当前密码；"" = 取消密码；其他 = 设为该密码。</summary>

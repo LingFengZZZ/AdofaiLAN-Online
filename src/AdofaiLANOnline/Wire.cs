@@ -9,7 +9,7 @@ using Newtonsoft.Json.Linq;
 
 namespace AdofaiLANOnline
 {
-    // AL26 (0.2.8): round settlement + unsigned 16-bit big-endian JSON byte count.
+    // AL27 (0.4.0): in-room chart changes + unsigned 16-bit big-endian JSON byte count.
     internal static partial class Wire
     {
         internal const int FrameTimeout = 10000;
@@ -17,7 +17,7 @@ namespace AdofaiLANOnline
         internal const int TransferTimeout = 180000;
         internal const int ChunkSize = 48 * 1024;
         private const int MaxPayload = 16384;
-        private static readonly byte[] Magic = { 0x41, 0x4c, 0x32, 0x36 };
+        private static readonly byte[] Magic = { 0x41, 0x4c, 0x32, 0x37 };
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
         internal static JObject Make(string type) => new JObject { ["t"] = type };

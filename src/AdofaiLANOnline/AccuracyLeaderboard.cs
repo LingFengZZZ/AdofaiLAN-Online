@@ -8,10 +8,13 @@ namespace AdofaiLANOnline
     internal sealed class AccuracyLeaderboard
     {
         private const int DragHint = 0x411C;
-        private static readonly Color Purple = new Color(0.82f, 0.51f, 1f);
-        private static readonly Color Red = new Color(1f, 0.39f, 0.45f);
-        private static readonly Color YellowGreen = new Color(0.82f, 0.97f, 0.36f);
-        private static readonly Color Green = new Color(0.40f, 1f, 0.54f);
+        private static readonly Color Purple = new Color(0.62f, 0.55f, 1f);
+        private static readonly Color Red = new Color(1f, 0.42f, 0.52f);
+        private static readonly Color YellowGreen = new Color(0.74f, 0.92f, 0.44f);
+        private static readonly Color Green = new Color(0.30f, 0.94f, 0.72f);
+        private static readonly Color Panel = LobbyUI.ShellColor;
+        private static readonly Color PanelRow = LobbyUI.CardColor;
+        private static readonly Color Accent = LobbyUI.Accent;
         private static readonly Color[] JudgmentColors = { Purple, Red, YellowGreen, Green, YellowGreen, Red, Purple };
         private readonly Dictionary<string, AccuracySnapshot> _samples = new Dictionary<string, AccuracySnapshot>(StringComparer.Ordinal);
         private readonly List<string> _ranked = new List<string>();
@@ -27,6 +30,7 @@ namespace AdofaiLANOnline
         private GUIStyle _nameStyle;
         private GUIStyle _accuracyStyle;
         private GUIStyle _countStyle;
+        private GUIStyle _headerStyle;
 
         internal void SetRoster(IReadOnlyList<RoomPlayer> players)
         {
@@ -61,8 +65,8 @@ namespace AdofaiLANOnline
 
         internal void Tick()
         {
-            _scroll = Mathf.Lerp(_scrollStart, _scrollTarget, UiMotion.Ease((Time.unscaledTime - _scrollMotionStart) / 0.22f));
-            if (Time.unscaledTime - _scrollMotionStart >= 0.22f) _scroll = _scrollTarget;
+            _scroll = Mathf.Lerp(_scrollStart, _scrollTarget, UiMotion.Ease((Time.unscaledTime - _scrollMotionStart) / UiMotion.Duration));
+            if (Time.unscaledTime - _scrollMotionStart >= UiMotion.Duration) _scroll = _scrollTarget;
         }
 
         internal void Draw()
@@ -72,10 +76,10 @@ namespace AdofaiLANOnline
             if (Screen.width <= 0 || Screen.height <= 0) return;
 
             float scale = Mathf.Clamp(Screen.height / 1080f, 0.65f, 2f);
-            float width = Mathf.Min(Screen.width, 314f * scale);
-            float height = Mathf.Min(Screen.height, 346f * scale);
-            float rowHeight = 55f * scale;
-            float maxScroll = Mathf.Max(0f, _ranked.Count * rowHeight - height);
+            float width = Mathf.Min(Screen.width, 332f * scale);
+            float height = Mathf.Min(Screen.height, 382f * scale);
+            float rowHeight = 56f * scale;
+            float maxScroll = Mathf.Max(0f, _ranked.Count * rowHeight - (height - 54f * scale));
             _position.x = Mathf.Clamp(_position.x, 0f, Screen.width - width);
             _position.y = Mathf.Clamp(_position.y, 0f, Screen.height - height);
             _scroll = Mathf.Clamp(_scroll, 0f, maxScroll);
@@ -88,10 +92,13 @@ namespace AdofaiLANOnline
             GUI.BeginGroup(viewport);
             try
             {
+                DrawPanelBackground(width, height, scale);
                 int first = Mathf.FloorToInt(_scroll / rowHeight);
-                int end = Mathf.Min(_ranked.Count, Mathf.CeilToInt((_scroll + height) / rowHeight));
+                int end = Mathf.Min(_ranked.Count, Mathf.CeilToInt((_scroll + height - 54f * scale) / rowHeight));
                 for (int i = first; i < end; i++)
-                    DrawRow(_ranked[i], i * rowHeight - _scroll, width, scale);
+                    DrawRow(_ranked[i], i * rowHeight - _scroll + 42f * scale, width, scale);
+                GUI.Label(new Rect(14f * scale, height - 22f * scale, width - 28f * scale, 16f * scale),
+                    "拖动面板移动  ·  滚轮查看", _headerStyle);
             }
             finally { GUI.EndGroup(); }
         }
@@ -151,26 +158,48 @@ namespace AdofaiLANOnline
                 _nameStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleLeft, wordWrap = false, richText = false, clipping = TextClipping.Clip };
                 _accuracyStyle = new GUIStyle(_nameStyle) { alignment = TextAnchor.MiddleRight, fontStyle = FontStyle.Bold };
                 _countStyle = new GUIStyle(_nameStyle) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
+                _headerStyle = new GUIStyle(_nameStyle) { alignment = TextAnchor.MiddleLeft, fontStyle = FontStyle.Bold };
             }
-            _nameStyle.fontSize = Mathf.RoundToInt(20f * scale);
-            _accuracyStyle.fontSize = Mathf.RoundToInt(20f * scale);
-            _countStyle.fontSize = Mathf.RoundToInt(16f * scale);
+            _nameStyle.fontSize = Mathf.RoundToInt(18f * scale);
+            _accuracyStyle.fontSize = Mathf.RoundToInt(19f * scale);
+            _countStyle.fontSize = Mathf.RoundToInt(14f * scale);
+            _headerStyle.fontSize = Mathf.RoundToInt(10f * scale);
+            _headerStyle.normal.textColor = LobbyUI.Muted;
+        }
+
+        private static void DrawPanelBackground(float width, float height, float scale)
+        {
+            Color previous = GUI.color;
+            GUI.color = Panel;
+            GUI.DrawTexture(new Rect(0f, 0f, width, height), Texture2D.whiteTexture);
+            GUI.color = Accent;
+            GUI.DrawTexture(new Rect(0f, 0f, width, 3f * scale), Texture2D.whiteTexture);
+            GUI.color = new Color(.42f, .72f, .95f, .48f);
+            GUI.DrawTexture(new Rect(12f * scale, 34f * scale, width - 24f * scale, 1f * scale), Texture2D.whiteTexture);
+            GUI.color = previous;
         }
 
         private void DrawRow(string name, float y, float width, float scale)
         {
             _samples.TryGetValue(name, out var sample);
-            float right = 115f * scale;
+            float inset = 10f * scale;
+            float right = 112f * scale;
             float headline = 27f * scale;
-            Label(new Rect(0f, y, Mathf.Max(0f, width - right), headline), name, _nameStyle, Color.white);
+            Color previous = GUI.color;
+            GUI.color = PanelRow;
+            GUI.DrawTexture(new Rect(8f * scale, y + 1f * scale, width - 16f * scale, 49f * scale), Texture2D.whiteTexture);
+            GUI.color = Accent;
+            GUI.DrawTexture(new Rect(8f * scale, y + 1f * scale, 2f * scale, 49f * scale), Texture2D.whiteTexture);
+            GUI.color = previous;
+            Label(new Rect(inset, y, Mathf.Max(0f, width - right - inset), headline), name, _nameStyle, Color.white);
             string accuracy = sample == null ? "—" : RDUtils.XAccuracyToString(sample.XAccuracy / 100d);
-            Label(new Rect(Mathf.Max(0f, width - right), y, Mathf.Min(width, right), headline), accuracy, _accuracyStyle, Color.white);
+            Label(new Rect(Mathf.Max(inset, width - right), y, Mathf.Max(0f, right - inset), headline), accuracy, _accuracyStyle, Accent);
 
             float column = width / JudgmentColors.Length;
             for (int i = 0; i < JudgmentColors.Length; i++)
             {
                 string count = (sample?.Counts[i] ?? 0).ToString(CultureInfo.InvariantCulture);
-                Label(new Rect(i * column, y + headline, column, 23f * scale), count, _countStyle, JudgmentColors[i]);
+                Label(new Rect(i * column, y + headline, column, 20f * scale), count, _countStyle, JudgmentColors[i]);
             }
         }
 

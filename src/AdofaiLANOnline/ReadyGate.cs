@@ -203,7 +203,7 @@ namespace AdofaiLANOnline
         internal void DrawButton(Func<bool> markReady, bool awaitingReady)
         {
             if (!Loaded || Failure != null || _controller == null || _controller.paused) return;
-            const float duration = 0.36f;
+            const float duration = UiMotion.Duration;
             float t = _clickedAt < 0f ? 0f : Mathf.Clamp01((Time.realtimeSinceStartup - _clickedAt) / duration);
             if (t >= 1f || (_clickedAt < 0f && (!awaitingReady || _permitted))) return;
 

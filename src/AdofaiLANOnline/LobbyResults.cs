@@ -11,8 +11,8 @@ namespace AdofaiLANOnline
     {
         private static readonly string[] ResultJudgments = { "过早", "很早", "偏早完美", "完美", "偏晚完美", "很晚", "过晚" };
         private static readonly Color[] ResultColors = {
-            new Color(0.82f, 0.51f, 1f), new Color(1f, 0.39f, 0.45f), new Color(0.82f, 0.97f, 0.36f),
-            new Color(0.40f, 1f, 0.54f), new Color(0.82f, 0.97f, 0.36f), new Color(1f, 0.39f, 0.45f), new Color(0.82f, 0.51f, 1f)
+            new Color(0.62f, 0.55f, 1f), new Color(1f, 0.42f, 0.52f), new Color(0.74f, 0.92f, 0.44f),
+            new Color(0.30f, 0.94f, 0.72f), new Color(0.74f, 0.92f, 0.44f), new Color(1f, 0.42f, 0.52f), new Color(0.62f, 0.55f, 1f)
         };
         private GameObject _resultsOverlay, _resultsHeaders;
         private RectTransform _resultsPanel, _resultsContent;
@@ -30,7 +30,7 @@ namespace AdofaiLANOnline
             Display(_resultsEmpty, results.Count == 0 ? "暂无完赛数据" : "");
             ClearRows(_resultsRows);
 
-            const float rowHeight = 58f;
+            const float rowHeight = 62f;
             int rank = 0;
             _resultsContent.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(490f, results.Count * rowHeight));
             for (int i = 0; i < results.Count; i++)
@@ -38,11 +38,11 @@ namespace AdofaiLANOnline
                 var result = results[i];
                 if (i == 0 || result.Sample?.XAccuracy != results[i - 1].Sample?.XAccuracy || result.XPerfect != results[i - 1].XPerfect)
                     rank = i + 1;
-                var row = Surface("ResultRow", _resultsContent, i % 2 == 0 ? CardColor : ControlColor, 0, i * rowHeight, 1084, rowHeight - 4f);
+                var row = Surface("ResultRow", _resultsContent, i % 2 == 0 ? CardColor : ControlColor, 0, i * rowHeight, 1084, rowHeight - 5f);
                 _resultsRows.Add(row.gameObject);
                 string accuracy = result.Sample == null ? "--" : RDUtils.XAccuracyToString(result.Sample.XAccuracy / 100d);
                 ResultCell(row.transform, result.Sample == null ? "--" : rank.ToString(), 8, 50, Ink);
-                Copy(Preview(result.Name, 32), row.transform, 62, 0, 194, 54, 19, Ink);
+                Copy(Preview(result.Name, 32), row.transform, 62, 0, 194, 58, 18, Ink);
                 ResultCell(row.transform, accuracy, 260, 120, Accent);
                 ResultCell(row.transform, CountText(result.XPerfect), 382, 98, Ink);
                 for (int j = 0; j < ResultJudgments.Length; j++)
@@ -88,8 +88,7 @@ namespace AdofaiLANOnline
             _resultsVisible = true;
             _resultsReturning = false;
             if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
-            // The settings overlay lives under _pageHost too; never let it resurface with the result page.
-            if (_settingsPanel != null) ShowPanel(_settingsPanel, false);
+            ChartSelection.SetDropEnabled(false);
             _pageHost.gameObject.SetActive(false);
             ShowPanel(_resultsOverlay, true);
             _resultsHeaders.SetActive(!waiting);
@@ -147,10 +146,11 @@ namespace AdofaiLANOnline
             Fill(shade.rectTransform);
             shade.raycastTarget = true;
             _resultsOverlay = shade.gameObject;
-            _resultsPanel = Surface("RoundResultsPanel", shade.transform, ShellColor, 0, 0, 1220, 770).rectTransform;
+            _resultsPanel = Surface("RoundResultsPanel", shade.transform, ShellColor, 0, 0, 1220, 790).rectTransform;
             _resultsPanel.anchorMin = _resultsPanel.anchorMax = _resultsPanel.pivot = new Vector2(0.5f, 0.5f);
             _resultsPanel.anchoredPosition = Vector2.zero;
-            _resultsTitle = Copy("", _resultsPanel, 48, 25, 1124, 48, 28, Ink, TextAnchor.MiddleCenter, true);
+            Copy("RESULTS", _resultsPanel, 48, 24, 1124, 22, 12, Accent, TextAnchor.MiddleCenter, true);
+            _resultsTitle = Copy("", _resultsPanel, 48, 45, 1124, 48, 27, Ink, TextAnchor.MiddleCenter, true);
             var headers = Node("Headers", _resultsPanel);
             _resultsHeaders = headers.gameObject;
             Place(headers, 68, 83, 1084, 54);
@@ -160,11 +160,11 @@ namespace AdofaiLANOnline
             ResultCell(headers, "X 完美", 382, 98, Muted);
             for (int i = 0; i < ResultJudgments.Length; i++)
                 ResultCell(headers, ResultJudgments[i], 480 + 85 * i, 85, ResultColors[i]);
-            _resultsScroll = Scroller("RoundResultsList", _resultsPanel, 68, 145, 1084, 490);
+            _resultsScroll = Scroller("RoundResultsList", _resultsPanel, 68, 150, 1084, 496);
             _resultsContent = _resultsScroll.content;
-            _resultsEmpty = Copy("", _resultsPanel, 100, 340, 1020, 52, 18, Muted, TextAnchor.MiddleCenter);
-            _resultsReturn = Click("返回房间", _resultsPanel, 820, 690, 332, 56, RequestResultsReturn, true);
-            _resultsLeave = Click("离开房间", _resultsPanel, 820, 690, 332, 56, RequestLeaveWaiting);
+            _resultsEmpty = Copy("", _resultsPanel, 100, 350, 1020, 52, 18, Muted, TextAnchor.MiddleCenter);
+            _resultsReturn = Click("返回房间", _resultsPanel, 820, 704, 332, 56, RequestResultsReturn, true);
+            _resultsLeave = Click("离开房间", _resultsPanel, 820, 704, 332, 56, RequestLeaveWaiting);
             _resultsLeave.gameObject.SetActive(false);
             _resultsOverlay.SetActive(false);
         }

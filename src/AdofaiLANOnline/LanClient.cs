@@ -13,10 +13,20 @@ namespace AdofaiLANOnline
     internal sealed class LanClient
     {
         private readonly RoomConnection _connection;
-        private readonly string _ticket, _chartEntry;
-        private readonly int _packageLength;
-        internal int PackageLength => _packageLength;
-        internal string PackageHash { get; }
+        private readonly string _ticket;
+        internal sealed class ChartOffer
+        {
+            internal readonly string Hash, Entry;
+            internal readonly int Length;
+            internal ChartOffer(JObject message)
+            {
+                Hash = Wire.HexField(message, "packageHash", 64);
+                Entry = Wire.Text(message, "chartEntry", 240);
+                Length = Wire.Number(message, "packageLength", 1, (int)ChartPackage.MaxCompressedBytes);
+            }
+        }
+        internal ChartOffer InitialOffer { get; }
+        internal int InitialRound { get; }
         private readonly BlockingCollection<JObject> _inbox = new BlockingCollection<JObject>(128);
         private System.Threading.Timer _keepalive;
         internal RoomSnapshot InitialRoom { get; }
@@ -25,15 +35,14 @@ namespace AdofaiLANOnline
         internal bool TryTake(out JObject msg) => _inbox.TryTake(out msg);
         internal bool Send(JObject msg) => _connection.Queue(msg);
 
-        private LanClient(RoomConnection connection, RoomSnapshot initialRoom, string assignedName, string ticket, string packageHash, string chartEntry, int packageLength)
+        private LanClient(RoomConnection connection, RoomSnapshot initialRoom, string assignedName, string ticket, ChartOffer offer, int round)
         {
             _connection = connection;
             InitialRoom = initialRoom;
             AssignedName = assignedName;
             _ticket = ticket;
-            PackageHash = packageHash;
-            _chartEntry = chartEntry;
-            _packageLength = packageLength;
+            InitialOffer = offer;
+            InitialRound = round;
             connection.StartWriter();
             _keepalive = new System.Threading.Timer(_ => { if (!connection.Queue(Wire.Make("ping"))) Close(); }, null, 2000, 2000);
             new Thread(ReadLoop) { IsBackground = true }.Start();
@@ -58,8 +67,9 @@ namespace AdofaiLANOnline
             try
             {
                 RoomSnapshot initial;
-                string ticket, packageHash, chartEntry, assignedName;
-                int packageLength;
+                string ticket, assignedName;
+                ChartOffer offer;
+                int round;
                 using (cancel.Register(tcp.Close))
                 {
                     var stream = Connect(tcp, ip, port, cancel);
@@ -79,8 +89,8 @@ namespace AdofaiLANOnline
                     }
                     if (type == "error") throw Reject(msg);
                     if (type != "joined") throw Wire.Bad();
-                    initial = Parse(msg, ip.ToString(), port, out int round);
-                    if (round != 0) throw Wire.Bad();
+                    initial = Parse(msg, ip.ToString(), port, out round);
+                    if (initial.RoundOccupied) throw Wire.Bad();
                     string assigned = Wire.Text(msg, "self", 32);
                     assignedName = assigned;
                     bool found = false;
@@ -88,17 +98,15 @@ namespace AdofaiLANOnline
                         if (!player.IsHost && player.Name == assigned) found = true;
                     if (!found) throw Wire.Bad();
                     ticket = Wire.HexField(msg, "ticket", 64);
-                    packageHash = Wire.HexField(msg, "packageHash", 64);
-                    chartEntry = Wire.Text(msg, "chartEntry", 240);
-                    packageLength = Wire.Number(msg, "packageLength", 1, (int)ChartPackage.MaxCompressedBytes);
+                    offer = new ChartOffer(msg);
                 }
                 cancel.ThrowIfCancellationRequested();
-                return new LanClient(new RoomConnection(tcp), initial, assignedName, ticket, packageHash, chartEntry, packageLength);
+                return new LanClient(new RoomConnection(tcp), initial, assignedName, ticket, offer, round);
             }
             catch { tcp.Close(); throw; }
         }
 
-        internal string DownloadChart(string scoreDirectory, CancellationToken cancel, Action<string> statusChanged = null)
+        internal string DownloadChart(ChartOffer offer, string scoreDirectory, CancellationToken cancel, Action<string> statusChanged = null)
         {
             if (string.IsNullOrWhiteSpace(scoreDirectory)) throw new RoomException("请先设置本机谱面目录。");
             string zipPath = Path.Combine(Path.GetTempPath(), "adofai-lan-" + Guid.NewGuid().ToString("N") + ".zip");
@@ -114,7 +122,7 @@ namespace AdofaiLANOnline
                     Wire.Write(stream, Wire.Encode(request));
                     var manifest = Wire.Read(stream, Wire.HandshakeTimeout);
                     if (Wire.Text(manifest, "t", 16) != "chartData"
-                        || Wire.Number(manifest, "length", 1, (int)ChartPackage.MaxCompressedBytes) != _packageLength)
+                        || Wire.Number(manifest, "length", 1, (int)ChartPackage.MaxCompressedBytes) != offer.Length)
                         throw Wire.Bad();
                     using (var file = new FileStream(zipPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
@@ -122,7 +130,7 @@ namespace AdofaiLANOnline
                         statusChanged?.Invoke("downloading");
                         var buffer = new byte[Wire.ChunkSize];
                         var deadline = Stopwatch.StartNew();
-                        long remaining = _packageLength;
+                        long remaining = offer.Length;
                         while (true)
                         {
                             cancel.ThrowIfCancellationRequested();
@@ -135,7 +143,7 @@ namespace AdofaiLANOnline
                 }
                 cancel.ThrowIfCancellationRequested();
                 statusChanged?.Invoke("installing");
-                return ChartPackage.Install(zipPath, PackageHash, _chartEntry, scoreDirectory, cancel);
+                return ChartPackage.Install(zipPath, offer.Hash, offer.Entry, scoreDirectory, cancel);
             }
             finally
             {
@@ -181,7 +189,8 @@ namespace AdofaiLANOnline
             int capacity = Wire.Number(info, "capacity", 2, LanServer.MaxCapacity);
             round = Wire.Number(info, "round", 0, int.MaxValue);
             bool awaitingReady = Wire.Flag(info, "awaitingReady");
-            if (round == 0 && awaitingReady) throw Wire.Bad();
+            bool occupied = Wire.Flag(info, "roundOccupied");
+            if ((round == 0 && occupied) || (awaitingReady && !occupied)) throw Wire.Bad();
             string judgment = Wire.Text(info, "judgment", 8);
             if (!Wire.ValidJudgment(judgment) || !(info["players"] is JArray list) || list.Count < 1 || list.Count > capacity) throw Wire.Bad();
             var players = new RoomPlayer[list.Count];
@@ -202,7 +211,7 @@ namespace AdofaiLANOnline
                     if (!Wire.TryProgress(download, out float progress)) throw Wire.Bad();
                     downloadProgress = progress;
                 }
-                if (round != 0 && downloadProgress.HasValue && downloadProgress.Value != 1f) throw Wire.Bad();
+                if (occupied && downloadProgress.HasValue && downloadProgress.Value != 1f) throw Wire.Bad();
                 var statusToken = player["downloadStatus"];
                 var errorToken = player["downloadError"];
                 if (statusToken != null && statusToken.Type != JTokenType.String) throw Wire.Bad();
@@ -217,8 +226,8 @@ namespace AdofaiLANOnline
             if (hosts != 1) throw Wire.Bad();
             return new RoomSnapshot(ip, port, Wire.Text(info, "name", 64), Wire.Text(info, "description", 256, true),
                 Wire.Text(info, "title", 128, true), Wire.Text(info, "artist", 128, true), Wire.HexField(info, "hash", 64),
-                judgment, Wire.Flag(info, "password"), false, capacity, round != 0, players, awaitingReady,
-                Wire.Flag(info, "roundOccupied"), info["syncMode"] == null || Wire.Flag(info, "syncMode"));
+                judgment, Wire.Flag(info, "password"), false, capacity, occupied, players, awaitingReady,
+                occupied, info["syncMode"] == null || Wire.Flag(info, "syncMode"));
         }
 
         internal void Close()

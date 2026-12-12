@@ -24,7 +24,7 @@ namespace AdofaiLANOnline
         private readonly HashSet<RoomConnection> _unready = new HashSet<RoomConnection>();
         private readonly HashSet<RoomConnection> _playing = new HashSet<RoomConnection>();
         private bool _hostPlaying;
-        private readonly ChartPackage _package;
+        private ChartPackage _package;
         private readonly System.Threading.Timer _downloadUpdates;
         private bool _hostReady, _awaitingReady, _downloadDirty, _packageDisposed;
         private bool _syncMode = true;
@@ -39,13 +39,15 @@ namespace AdofaiLANOnline
         }
         private readonly BlockingCollection<JObject> _progress = new BlockingCollection<JObject>(64);
         private string _name, _description, _title, _artist, _password, _hostName, _ip;
-        private readonly string _hash;
+        private string _hash;
         private readonly int _port;
         private int _capacity;
         private string _judgment = "standard";
         private int _round;
         private volatile bool _stopped;
         private RoomSnapshot _snapshot;
+        // Round numbers remain monotonic even after everyone has returned.
+        private bool RoundActive => _awaitingReady || _hostPlaying || _playing.Count != 0;
         internal bool Stopped => _stopped;
         internal RoomSnapshot Snapshot => Volatile.Read(ref _snapshot);
         internal bool TryProgress(out JObject message) => _progress.TryTake(out message);
@@ -286,9 +288,9 @@ namespace AdofaiLANOnline
                         case "ping": peer.Queue(Wire.Make("pong")); break;
                         case "leave": return;
                         case "installed":
-                            if (Wire.HexField(message, "hash", 64) != _package.Hash) throw Wire.Bad();
                             lock (_gate)
-                                if (_round == 0 && _members.TryGetValue(peer, out var installed) && installed.Delivered && !installed.Installed)
+                                if (!RoundActive && Wire.HexField(message, "hash", 64) == _package.Hash
+                                    && _members.TryGetValue(peer, out var installed) && installed.Delivered && !installed.Installed)
                                 {
                                     installed.Installed = true;
                                     installed.DownloadProgress = 1f;
@@ -298,10 +300,10 @@ namespace AdofaiLANOnline
                                 }
                             break;
                         case "installFailed":
-                            if (Wire.HexField(message, "hash", 64) != _package.Hash) throw Wire.Bad();
                             string installError = Wire.Text(message, "reason", 128, true);
                             lock (_gate)
-                                if (_round == 0 && _members.TryGetValue(peer, out var failed) && failed.Delivered && !failed.Installed)
+                                if (!RoundActive && Wire.HexField(message, "hash", 64) == _package.Hash
+                                    && _members.TryGetValue(peer, out var failed) && !failed.Installed)
                                 {
                                     failed.DownloadProgress = 0f;
                                     failed.DownloadStatus = "failed";
@@ -353,11 +355,13 @@ namespace AdofaiLANOnline
         private void TransferChart(RoomConnection peer, string ticket)
         {
             Member member;
+            ChartPackage package;
             lock (_gate)
             {
-                if (_stopped || _round != 0 || !_tickets.TryGetValue(ticket, out member)
+                if (_stopped || RoundActive || !_tickets.TryGetValue(ticket, out member)
                     || member.Control.Closed || !member.Control.Address.Equals(peer.Address)
                     || member.Transfer != null || member.Installed) throw Wire.Bad();
+                package = _package;
                 member.Transfer = peer;
                 member.Delivered = false;
                 member.DownloadProgress = 0;
@@ -368,9 +372,9 @@ namespace AdofaiLANOnline
 
             try
             {
-                using (var archive = new FileStream(_package.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var archive = new FileStream(package.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    if (archive.Length != _package.Length || archive.Length <= 0 || archive.Length > ChartPackage.MaxCompressedBytes)
+                    if (archive.Length != package.Length || archive.Length <= 0 || archive.Length > ChartPackage.MaxCompressedBytes)
                         throw Wire.Bad();
                     var manifest = Wire.Make("chartData");
                     manifest["length"] = archive.Length;
@@ -387,7 +391,7 @@ namespace AdofaiLANOnline
                         total += count;
                         lock (_gate)
                         {
-                            member.DownloadProgress = Math.Min(0.99f, (float)total / _package.Length);
+                            member.DownloadProgress = Math.Min(0.99f, (float)total / package.Length);
                             _downloadDirty = true;
                         }
                     }
@@ -439,7 +443,7 @@ namespace AdofaiLANOnline
             {
                 if (_stopped || peer.Closed) return;
                 if (_members.Count + 1 >= _capacity) reject = "full";
-                else if (_round != 0) reject = "started";
+                else if (RoundActive) reject = "started";
                 else
                 {
                     string assigned = UniqueName(name);
@@ -458,9 +462,7 @@ namespace AdofaiLANOnline
                     var joined = State("joined");
                     joined["self"] = assigned;
                     joined["ticket"] = member.Ticket;
-                    joined["packageHash"] = _package.Hash;
-                    joined["chartEntry"] = _package.ChartEntry;
-                    joined["packageLength"] = _package.Length;
+                    DescribePackage(joined, _package);
                     peer.Queue(joined);
                     peer.StartWriter();
                     Publish(peer);
@@ -545,8 +547,8 @@ namespace AdofaiLANOnline
             foreach (var member in _members.Values) players[i++] = new RoomPlayer(member.Name, false,
                 member.DownloadProgress, member.DownloadStatus, member.DownloadError);
             return new RoomSnapshot(_ip, _port, _name, _description, _title, _artist, _hash, _judgment,
-                _password.Length != 0, host, _capacity, _round != 0, players, _awaitingReady,
-                _hostPlaying || _playing.Count != 0 || _awaitingReady, _syncMode);
+                _password.Length != 0, host, _capacity, RoundActive, players, _awaitingReady,
+                RoundActive, _syncMode);
         }
 
         private JObject State(string kind)
@@ -562,7 +564,7 @@ namespace AdofaiLANOnline
             state["capacity"] = _capacity;
             state["round"] = _round;
             state["awaitingReady"] = _awaitingReady;
-            state["roundOccupied"] = _hostPlaying || _playing.Count != 0 || _awaitingReady;
+            state["roundOccupied"] = RoundActive;
             state["syncMode"] = _syncMode;
             var players = new JArray(new JObject { ["name"] = _hostName, ["host"] = true, ["download"] = JValue.CreateNull() });
             foreach (var member in _members.Values)
@@ -574,6 +576,13 @@ namespace AdofaiLANOnline
             }
             state["players"] = players;
             return state;
+        }
+
+        private static void DescribePackage(JObject message, ChartPackage package)
+        {
+            message["packageHash"] = package.Hash;
+            message["chartEntry"] = package.ChartEntry;
+            message["packageLength"] = package.Length;
         }
 
         private void Publish(RoomConnection exclude = null)

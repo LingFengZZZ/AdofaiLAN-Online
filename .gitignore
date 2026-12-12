@@ -5,8 +5,8 @@ bin/
 *.user
 *.cache
 
-# 历史发布包（发布走 GitHub Releases，不进版本库）
-dist/*.zip
+# 发布包与本地备份（发布走 GitHub Releases，不进版本库）
+*.zip
 
 # 系统与编辑器杂项
 Thumbs.db
@@ -23,3 +23,7 @@ desktop.ini
 # 第三方二进制（见 src/libs/README.md）
 src/libs/*.dll
 src/libs/pub/
+
+# 本地备份 / 临时构建目录
+.ui-*-backup-*/
+.ui-*-build/

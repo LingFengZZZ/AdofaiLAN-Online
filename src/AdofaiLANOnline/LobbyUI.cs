@@ -11,8 +11,8 @@ namespace AdofaiLANOnline
         internal static LobbyUI Instance;
         private const float PageWidth = 1440f;
         private const float PageHeight = 900f;
-        private const float MotionDuration = 0.28f;
-        private enum Page { Main, Create, Add, Room }
+        private const float MotionDuration = UiMotion.Duration;
+        private enum Page { Main, Create, Add, Room, Settings }
 
         private GameObject _root;
         private RectTransform _shell, _pageHost, _mainPage, _secondaryPage;
@@ -24,15 +24,13 @@ namespace AdofaiLANOnline
         private Text _pathText, _selectedChartText;
         private InputField _nicknameField, _createName, _createDescription, _createPassword, _createPort, _createCap,
             _chartPath, _addIp, _addPort, _joinPassword;
-        private GameObject _settingsPanel;
-        private Button _settingsButton;
-        private InputField _editName, _editDescription, _editPassword, _editCap;
-        private Text _settingsStatus, _settingsChartPath, _settingsChartTitle, _settingsChartArtist, _settingsPasswordHint;
-        private Button _settingsPublic;
-        private Button _createPublic;
+        private Button _settingsButton, _createPublic, _submitEditor, _backButton;
+        private GameObject _modeGroup;
+        private bool _hasExistingPassword, _reselectChart;
+        private bool EditingChart => _page == Page.Create || _page == Page.Settings;
         private Text _createPasswordHint;
         private readonly Dictionary<bool, Button> _modeButtons = new Dictionary<bool, Button>();
-        private bool _pendingSyncMode = true, _pendingPublic, _createIsPublic = true;
+        private bool _pendingSyncMode = true, _createIsPublic = true;
         private GameObject _createForm, _addForm, _roomView, _passwordDialog;
         private ScrollRect _roomScroll, _playerScroll;
         private RectTransform _roomContent, _playerContent;
@@ -63,6 +61,8 @@ namespace AdofaiLANOnline
             ChartSelection.SetDropEnabled(false);
             if (Instance == this) Instance = null;
             if (_root != null) Destroy(_root);
+            if (_capsule != null) Destroy(_capsule);
+            if (_capsuleTexture != null) Destroy(_capsuleTexture);
             if (_rounded != null) Destroy(_rounded);
             if (_roundedSmall != null) Destroy(_roundedSmall);
             if (_roundedTexture != null) Destroy(_roundedTexture);
@@ -87,13 +87,14 @@ namespace AdofaiLANOnline
                 // In a LAN chart the stock pause menu's Quit entry would reload scnLevelSelect
                 // outside the mod's transition, so keep Escape inert and use the room buttons.
                 if (ReadyGate.IsLanSceneActive) return;
+                if (_page == Page.Settings) { Back(); return; }
                 LanPauseMenu.ShowOfficial();
                 return;
             }
             if (_root == null || !_root.activeSelf) return;
             if (_resultsVisible) { LayoutResults(); RefreshLobby(); return; }
             // Lobby updates are main-thread-only; interface Pump is owned by the game tick.
-            if (_page == Page.Create && !_transitioning && !_animating)
+            if (EditingChart && !_transitioning && !_animating && !RoomService.Instance.Busy)
             {
                 ChartSelection.SetDropEnabled(true);
                 if (ChartSelection.TryTakeDrop(out var drop)) SelectChart(drop);
@@ -192,7 +193,7 @@ namespace AdofaiLANOnline
         {
             _transitioning = false;
             if (_lobbyInput != null) _lobbyInput.interactable = true;
-            if (_root != null && _root.activeSelf) ChartSelection.SetDropEnabled(_page == Page.Create);
+            if (_root != null && _root.activeSelf) ChartSelection.SetDropEnabled(EditingChart && !_animating && !RoomService.Instance.Busy);
         }
 
         private void Build()
@@ -239,7 +240,7 @@ namespace AdofaiLANOnline
             BuildSecondary();
             _mainMotion = _mainPage.gameObject.AddComponent<CanvasGroup>();
             _secondaryMotion = _secondaryPage.gameObject.AddComponent<CanvasGroup>();
-            _secondaryStatus = Copy("", _secondaryPage, 220, 112, 780, 48, 14, Muted);
+            _secondaryStatus = Copy("", _secondaryPage, 228, 82, 1040, 48, 14, Muted);
             _passwordStatus = Copy("", _passwordDialog.transform, 430, 414, 490, 25, 13, Muted, TextAnchor.MiddleCenter);
             _page = _targetPage = Page.Main;
             SetPageImmediate(Page.Main);
@@ -256,34 +257,41 @@ namespace AdofaiLANOnline
             _shell.gameObject.AddComponent<CanvasGroup>().blocksRaycasts = true;
             _layout = _shell;
             _pageHost = Node("PageHost", _shell);
-            Fill(_pageHost, 30, 24, 30, 24);
+            Fill(_pageHost, 24, 20, 24, 20);
         }
 
         private void BuildMain()
         {
             _mainPage = Node("MainPage", _pageHost);
             Fill(_mainPage);
-            _nicknameField = Field("Nickname", _mainPage, 42, 30, 300, 56, "点击设置昵称", _nickname, 24);
+            Copy("ADOFAI LAN ONLINE", _mainPage, 42, 28, 380, 30, 15, Accent, TextAnchor.MiddleLeft, true);
+            Copy("局域网联机控制台", _mainPage, 42, 56, 380, 22, 13, Muted);
+            _nicknameField = Field("Nickname", _mainPage, 470, 30, 300, 50, "点击设置昵称", _nickname, 24);
             _nicknameField.onEndEdit.AddListener(value => { if (!string.IsNullOrWhiteSpace(value)) SaveNickname(); });
-            Click("保存昵称", _mainPage, 354, 30, 125, 56, SaveNickname);
-            Click("创建房间", _mainPage, 1004, 30, 168, 56, () => Navigate(Page.Create), true);
-            Click("添加房间", _mainPage, 1184, 30, 168, 56, () => Navigate(Page.Add));
+            Click("保存昵称", _mainPage, 782, 30, 122, 50, SaveNickname);
+            Click("创建房间", _mainPage, 1050, 30, 148, 50, () => OpenEditor(null), true);
+            Click("添加房间", _mainPage, 1210, 30, 142, 50, () => Navigate(Page.Add));
 
-            Surface("RoomsCard", _mainPage, CardColor, 42, 212, 858, 570);
-            Copy("可加入的房间", _mainPage, 70, 230, 650, 44, 23, Ink, TextAnchor.MiddleLeft, true);
-            Copy("通过 IP 和端口添加的房间", _mainPage, 70, 276, 600, 30, 14, Muted);
-            _roomScroll = Scroller("RoomList", _mainPage, 66, 320, 810, 430);
+            Surface("RoomsCard", _mainPage, CardColor, 42, 132, 858, 626);
+            Copy("房间列表", _mainPage, 70, 154, 650, 36, 22, Ink, TextAnchor.MiddleLeft, true);
+            Copy("已保存的房间 · 点击卡片即可加入", _mainPage, 70, 194, 600, 26, 14, Muted);
+            _roomScroll = Scroller("RoomList", _mainPage, 66, 236, 810, 474);
             _roomContent = _roomScroll.content;
-            _statusText = Copy("正在连接房间服务…", _mainPage, 70, 752, 780, 28, 14, Muted);
+            _statusText = Copy("正在连接房间服务…", _mainPage, 70, 724, 780, 28, 14, Muted);
 
-            Surface("WelcomeCard", _mainPage, CardColor, 924, 212, 428, 570);
-            Copy("一起玩", _mainPage, 956, 242, 345, 44, 23, Ink, TextAnchor.MiddleLeft, true);
-            Copy("创建一间房间\n\n选择谱面、同步判定设置，再邀请好友通过 IP 和端口加入。\n\n默认端口 1145。\n密码留空即为公开房间。",
-                _mainPage, 956, 304, 356, 246, 17, Muted, TextAnchor.UpperLeft);
-            Surface("TipCard", _mainPage, ControlColor, 956, 586, 356, 140);
-            Copy("提示", _mainPage, 976, 601, 312, 27, 14, Accent, TextAnchor.MiddleLeft, true);
-            Copy("若跨网络联机，请使用 VPN 或端口转发；加入房间后可在详情页输入密码。",
-                _mainPage, 976, 632, 312, 76, 14, Ink, TextAnchor.UpperLeft);
+            Surface("WelcomeCard", _mainPage, CardColor, 924, 132, 428, 626);
+            Copy("准备出发", _mainPage, 956, 158, 345, 38, 22, Ink, TextAnchor.MiddleLeft, true);
+            Copy("把朋友带进同一张谱面。\n\n创建房间后，其他玩家使用房主的 IP 和端口加入。房间内可以选择判定和对局模式。",
+                _mainPage, 956, 214, 356, 154, 16, Muted, TextAnchor.UpperLeft);
+            Surface("QuickFacts", _mainPage, ControlColor, 956, 402, 356, 178);
+            Copy("快速信息", _mainPage, 978, 420, 312, 26, 14, Accent, TextAnchor.MiddleLeft, true);
+            Copy("默认端口", _mainPage, 978, 462, 130, 22, 13, Muted);
+            Copy("1145", _mainPage, 1140, 458, 148, 28, 17, Ink, TextAnchor.MiddleRight, true);
+            Copy("房间模式", _mainPage, 978, 506, 130, 22, 13, Muted);
+            Copy("房主可选", _mainPage, 1140, 502, 148, 28, 17, Ink, TextAnchor.MiddleRight, true);
+            Surface("TipCard", _mainPage, ControlColor, 956, 604, 356, 96);
+            Copy("跨网联机", _mainPage, 978, 618, 312, 24, 14, Accent, TextAnchor.MiddleLeft, true);
+            Copy("请使用 VPN 或端口转发。", _mainPage, 978, 650, 312, 24, 14, Ink, TextAnchor.MiddleLeft);
             Click("返回游戏", _mainPage, 1132, 800, 200, 50, ReturnToGame);
         }
 
@@ -291,8 +299,8 @@ namespace AdofaiLANOnline
         {
             _secondaryPage = Node("SecondaryPage", _pageHost);
             Fill(_secondaryPage);
-            _formHint = Copy("", _secondaryPage, 42, 50, 780, 54, 25, Ink, bold: true);
-            Click("‹  返回大厅", _secondaryPage, 42, 112, 164, 48, Back);
+            _formHint = Copy("", _secondaryPage, 42, 34, 780, 40, 24, Ink, bold: true);
+            _backButton = Click("‹  返回大厅", _secondaryPage, 42, 84, 164, 46, Back);
             BuildCreateForm();
             BuildAddForm();
             BuildRoomView();
@@ -305,16 +313,16 @@ namespace AdofaiLANOnline
         {
             _createForm = new GameObject("CreateForm", typeof(RectTransform));
             _createForm.transform.SetParent(_secondaryPage, false);
-            Fill(_createForm.GetComponent<RectTransform>(), 42, 164, 42, 96);
-            Surface("RoomBasics", _createForm.transform, CardColor, 0, 0, 640, 500);
-            Surface("ChartSettings", _createForm.transform, CardColor, 662, 0, 634, 500);
+            Fill(_createForm.GetComponent<RectTransform>(), 42, 136, 42, 72);
+            Surface("RoomBasics", _createForm.transform, CardColor, 0, 0, 640, 520);
+            Surface("ChartSettings", _createForm.transform, CardColor, 662, 0, 634, 520);
             Copy("房间资料", _createForm.transform, 26, 20, 550, 35, 20, Ink, TextAnchor.MiddleLeft, true);
             Copy("房间名称", _createForm.transform, 26, 62, 588, 24, 14, Muted);
-            _createName = Field("RoomName", _createForm.transform, 26, 88, 588, 48, "例如 周末联机", "", 48);
+            _createName = Field("RoomName", _createForm.transform, 26, 88, 588, 48, "例如 周末联机", "", 64);
             Copy("房间描述（可选）", _createForm.transform, 26, 148, 588, 24, 14, Muted);
-            _createDescription = Field("RoomDescription", _createForm.transform, 26, 174, 588, 92, "显示在房间列表里", "", 240, InputField.ContentType.Standard, true);
+            _createDescription = Field("RoomDescription", _createForm.transform, 26, 174, 588, 92, "显示在房间列表里", "", 256, InputField.ContentType.Standard, true);
             Copy("访问密码", _createForm.transform, 26, 284, 300, 24, 14, Muted);
-            _createPassword = Field("RoomPassword", _createForm.transform, 26, 310, 388, 48, "留空表示不设密码", "", 64, InputField.ContentType.Password);
+            _createPassword = Field("RoomPassword", _createForm.transform, 26, 310, 388, 48, "输入访问密码", "", 128, InputField.ContentType.Password);
             _createPublic = ClickSurface("CreateRoomPublic", _createForm.transform, 426, 310, 188, 48, ToggleCreatePublic);
             _createPublic.transition = Selectable.Transition.None;
             var createPublicLabel = Copy("公开房间", _createPublic.transform, 0, 0, 0, 0, 16, Ink, TextAnchor.MiddleCenter, true);
@@ -327,16 +335,21 @@ namespace AdofaiLANOnline
             Copy("选择谱面", _createForm.transform, 688, 20, 600, 35, 20, Ink, TextAnchor.MiddleLeft, true);
             Copy("支持 .adofai · 可点击浏览，也可将文件拖入游戏窗口", _createForm.transform,
                 688, 54, 608, 26, 13, Muted);
-            var drop = ClickSurface("ChartDrop", _createForm.transform, 688, 92, 608, 170, BrowseChart);
-            drop.targetGraphic.color = FieldColor;
+            var drop = ClickSurface("ChartDrop", _createForm.transform, 688, 92, 582, 160, BrowseChart);
             _selectedChartText = Copy("点击选择 .adofai 谱面\n或拖放文件到窗口", drop.transform, 0, 0, 0, 0, 17, Muted, TextAnchor.MiddleCenter);
             Fill(_selectedChartText.rectTransform, 16, 0, 16, 0);
             Copy("谱面路径", _createForm.transform, 688, 282, 608, 24, 14, Muted);
             _chartPath = Field("ChartPath", _createForm.transform, 688, 306, 582, 48, "输入本地 .adofai 路径", "", 1024);
             _chartPath.onEndEdit.AddListener(path => { if (!string.IsNullOrWhiteSpace(path)) SelectChart(path); });
             _pathText = Copy("", _createForm.transform, 688, 364, 582, 40, 13, Muted);
-            Click("创建房间", _createForm.transform, 1042, 536, 254, 58, CreateRoom, true);
-            Click("取消", _createForm.transform, 880, 536, 160, 58, Back);
+            var modes = Node("RoomMode", _createForm.transform);
+            _modeGroup = modes.gameObject;
+            Place(modes, 688, 410, 582, 92);
+            _modeButtons[true] = Click("同步模式", modes, 0, 0, 281, 44, () => SelectMode(true));
+            _modeButtons[false] = Click("竞速模式", modes, 301, 0, 281, 44, () => SelectMode(false));
+            Copy("同步模式强制无敌，竞速模式沿用各自的 No Fail 设置。", modes, 0, 53, 582, 28, 14, Muted);
+            _submitEditor = Click("创建房间", _createForm.transform, 1042, 560, 254, 58, SubmitEditor, true);
+            Click("取消", _createForm.transform, 862, 560, 160, 58, Back);
             RefreshCreatePublicButton();
         }
 
@@ -344,106 +357,75 @@ namespace AdofaiLANOnline
         {
             _addForm = new GameObject("AddForm", typeof(RectTransform));
             _addForm.transform.SetParent(_secondaryPage, false);
-            Fill(_addForm.GetComponent<RectTransform>(), 42, 178, 42, 82);
-            Surface("AddCard", _addForm.transform, CardColor, 230, 40, 856, 470);
-            Copy("通过地址加入", _addForm.transform, 280, 82, 700, 44, 24, Ink, TextAnchor.MiddleLeft, true);
-            Copy("输入房主提供的 IP 地址和端口，我们会先读取房间信息。", _addForm.transform,
-                280, 132, 700, 36, 16, Muted);
-            Copy("房主内网 / 虚拟网 IP", _addForm.transform, 280, 210, 650, 26, 15, Muted);
-            _addIp = Field("HostAddress", _addForm.transform, 280, 246, 756, 54, "例如 192.168.1.20", "", 128);
-            Copy("端口", _addForm.transform, 280, 330, 160, 26, 15, Muted);
-            _addPort = Field("HostPort", _addForm.transform, 280, 366, 250, 54, "1145", "1145", 5, InputField.ContentType.IntegerNumber);
-            Copy("添加成功后会返回房间列表。点击房间卡片后再输入密码。", _addForm.transform,
-                550, 366, 486, 54, 14, Muted);
-            Click("添加房间", _addForm.transform, 786, 448, 250, 58, AddRoom, true);
+            Fill(_addForm.GetComponent<RectTransform>(), 42, 136, 42, 72);
+            Surface("AddCard", _addForm.transform, CardColor, 190, 34, 976, 520);
+            Copy("通过地址加入", _addForm.transform, 240, 78, 700, 40, 24, Ink, TextAnchor.MiddleLeft, true);
+            Copy("输入房主提供的 IP 地址和端口，先读取房间信息。", _addForm.transform,
+                240, 126, 700, 30, 16, Muted);
+            Copy("房主内网 / 虚拟网 IP", _addForm.transform, 240, 202, 650, 26, 15, Muted);
+            _addIp = Field("HostAddress", _addForm.transform, 240, 238, 876, 54, "例如 192.168.1.20", "", 128);
+            Copy("端口", _addForm.transform, 240, 328, 160, 26, 15, Muted);
+            _addPort = Field("HostPort", _addForm.transform, 240, 364, 250, 54, "1145", "1145", 5, InputField.ContentType.IntegerNumber);
+            Copy("添加成功后会回到房间列表。点击房间卡片再输入密码。", _addForm.transform,
+                520, 364, 596, 54, 14, Muted);
+            Click("添加房间", _addForm.transform, 866, 468, 250, 58, AddRoom, true);
         }
 
         private void BuildRoomView()
         {
             _roomView = new GameObject("RoomView", typeof(RectTransform));
             _roomView.transform.SetParent(_secondaryPage, false);
-            Fill(_roomView.GetComponent<RectTransform>(), 42, 178, 42, 82);
-            Click("退出房间", _roomView.transform, 1054, 0, 242, 48, LeaveRoom);
-            Surface("DescriptionCard", _roomView.transform, CardColor, 0, 70, 440, 210);
-            Surface("ChartCard", _roomView.transform, CardColor, 0, 300, 440, 170);
-            Surface("JudgmentCard", _roomView.transform, CardColor, 0, 490, 440, 172);
-            Surface("PlayersCard", _roomView.transform, CardColor, 462, 70, 834, 592);
-            Copy("房间信息", _roomView.transform, 26, 88, 400, 28, 14, Accent, TextAnchor.MiddleLeft, true);
-            _roomMeta = Copy("", _roomView.transform, 26, 121, 394, 143, 19, Ink, TextAnchor.UpperLeft);
-            Copy("当前谱面", _roomView.transform, 26, 318, 400, 28, 14, Accent, TextAnchor.MiddleLeft, true);
-            _chartMeta = Copy("", _roomView.transform, 26, 350, 394, 103, 18, Ink, TextAnchor.UpperLeft);
-            _settingsButton = Click("更多设置", _roomView.transform, 870, 0, 152, 48, OpenRoomSettings);
-            Copy("判定与模式", _roomView.transform, 26, 508, 400, 28, 14, Accent, TextAnchor.MiddleLeft, true);
-            _judgmentMeta = Copy("", _roomView.transform, 26, 540, 394, 32, 16, Muted);
-            _judgmentButtons["wide"] = Click("宽判", _roomView.transform, 26, 582, 112, 44, () => SetJudgment("wide"));
-            _judgmentButtons["standard"] = Click("标判", _roomView.transform, 150, 582, 112, 44, () => SetJudgment("standard"));
-            _judgmentButtons["strict"] = Click("严判", _roomView.transform, 274, 582, 112, 44, () => SetJudgment("strict"));
-            _modeMeta = Copy("", _roomView.transform, 26, 630, 394, 26, 13, Muted);
-            Copy("玩家", _roomView.transform, 492, 89, 680, 38, 21, Ink, TextAnchor.MiddleLeft, true);
-            _playersMeta = Copy("", _roomView.transform, 1092, 89, 176, 38, 15, Muted, TextAnchor.MiddleRight);
-            _playerScroll = Scroller("PlayerList", _roomView.GetComponent<RectTransform>(), 492, 140, 776, 480);
+            Fill(_roomView.GetComponent<RectTransform>(), 42, 128, 42, 64);
+            Click("退出房间", _roomView.transform, 1116, 0, 180, 46, LeaveRoom);
+            Surface("DescriptionCard", _roomView.transform, CardColor, 0, 62, 440, 178);
+            Surface("ChartCard", _roomView.transform, CardColor, 0, 256, 440, 148);
+            Surface("JudgmentCard", _roomView.transform, CardColor, 0, 420, 440, 198);
+            Surface("PlayersCard", _roomView.transform, CardColor, 462, 62, 834, 556);
+            Copy("房间概览", _roomView.transform, 26, 80, 400, 28, 14, Accent, TextAnchor.MiddleLeft, true);
+            _roomMeta = Copy("", _roomView.transform, 26, 112, 394, 112, 18, Ink, TextAnchor.UpperLeft);
+            Copy("当前谱面", _roomView.transform, 26, 274, 400, 28, 14, Accent, TextAnchor.MiddleLeft, true);
+            _chartMeta = Copy("", _roomView.transform, 26, 306, 394, 78, 17, Ink, TextAnchor.UpperLeft);
+            _settingsButton = Click("高级设置", _roomView.transform, 922, 0, 180, 46, OpenRoomSettings);
+            Copy("判定与模式", _roomView.transform, 26, 438, 400, 28, 14, Accent, TextAnchor.MiddleLeft, true);
+            _judgmentMeta = Copy("", _roomView.transform, 26, 470, 394, 32, 15, Muted);
+            _judgmentButtons["wide"] = Click("宽判", _roomView.transform, 26, 516, 112, 44, () => SetJudgment("wide"));
+            _judgmentButtons["standard"] = Click("标判", _roomView.transform, 150, 516, 112, 44, () => SetJudgment("standard"));
+            _judgmentButtons["strict"] = Click("严判", _roomView.transform, 274, 516, 112, 44, () => SetJudgment("strict"));
+            _modeMeta = Copy("", _roomView.transform, 26, 572, 394, 36, 13, Muted);
+            Copy("房间成员", _roomView.transform, 492, 82, 680, 34, 21, Ink, TextAnchor.MiddleLeft, true);
+            _playersMeta = Copy("", _roomView.transform, 1092, 82, 176, 34, 15, Muted, TextAnchor.MiddleRight);
+            _playerScroll = Scroller("PlayerList", _roomView.GetComponent<RectTransform>(), 492, 132, 776, 414);
             _playerContent = _playerScroll.content;
-            _startButton = Click("载入谱面", _roomView.transform, 984, 606, 312, 46, StartGame, true);
+            _startButton = Click("载入谱面", _roomView.transform, 984, 560, 312, 46, StartGame, true);
             _passwordDialog = BuildPasswordDialog();
-            BuildRoomSettings();
         }
 
-        // Reuses the create-room card layout. The chart and listening port are intentionally fixed.
-        private void BuildRoomSettings()
+        // The create and edit routes share a single form, including its picker and drop handler.
+        private void OpenEditor(RoomSnapshot room)
         {
-            _settingsPanel = new GameObject("RoomSettings", typeof(RectTransform));
-            _settingsPanel.transform.SetParent(_pageHost, false);
-            Fill(_settingsPanel.GetComponent<RectTransform>());
-            var backdrop = Surface("SettingsBackdrop", _settingsPanel.transform, ScrimColor, 0, 0, 0, 0);
-            Fill(backdrop.rectTransform);
-            backdrop.raycastTarget = true;
-            Copy("房间设置", _settingsPanel.transform, 42, 50, 550, 35, 20, Ink, TextAnchor.MiddleLeft, true);
-            Surface("RoomBasics", _settingsPanel.transform, CardColor, 42, 164, 640, 500);
-            Surface("ChartInfo", _settingsPanel.transform, CardColor, 704, 164, 634, 500);
-
-            // Same fields as the create form; every field gets its own label because the panel is
-            // pre-filled, which hides the placeholder text the create form relies on.
-            Copy("房间资料", _settingsPanel.transform, 68, 184, 400, 32, 20, Ink, TextAnchor.MiddleLeft, true);
-            Copy("房间名称", _settingsPanel.transform, 68, 224, 588, 24, 14, Muted);
-            _editName = Field("EditRoomName", _settingsPanel.transform, 68, 250, 588, 48, "房间名称", "", 64);
-            Copy("房间描述（可选）", _settingsPanel.transform, 68, 310, 588, 24, 14, Muted);
-            _editDescription = Field("EditRoomDescription", _settingsPanel.transform, 68, 336, 588, 92,
-                "房间描述（可选）", "", 256, InputField.ContentType.Standard, true);
-            Copy("访问密码", _settingsPanel.transform, 68, 440, 300, 24, 14, Muted);
-            _editPassword = Field("EditRoomPassword", _settingsPanel.transform, 68, 466, 388, 48,
-                "留空表示不修改", "", 128, InputField.ContentType.Password);
-            _settingsPublic = ClickSurface("EditRoomPublic", _settingsPanel.transform, 468, 466, 188, 48, TogglePublic);
-            _settingsPublic.transition = Selectable.Transition.None;
-            var publicLabel = Copy("公开房间", _settingsPublic.transform, 0, 0, 0, 0, 16, Ink, TextAnchor.MiddleCenter, true);
-            Fill(publicLabel.rectTransform, 8, 0, 8, 0);
-            _settingsPasswordHint = Copy("", _settingsPanel.transform, 68, 520, 588, 26, 13, Muted);
-            Copy("人数上限（2–32）", _settingsPanel.transform, 68, 556, 588, 24, 14, Muted);
-            _editCap = Field("EditRoomCap", _settingsPanel.transform, 68, 582, 270, 48, "8", "8", 2,
-                InputField.ContentType.IntegerNumber);
-
-            // The chart is fixed at creation time: the .adofai file supplies title and artist, so
-            // this card reports them instead of offering edits the server would have to ignore.
-            Copy("谱面与对局", _settingsPanel.transform, 730, 184, 400, 32, 20, Ink, TextAnchor.MiddleLeft, true);
-            Copy("当前谱面", _settingsPanel.transform, 730, 224, 582, 24, 14, Muted);
-            _settingsChartPath = Copy("", _settingsPanel.transform, 730, 248, 582, 40, 13, Ink, TextAnchor.UpperLeft);
-            Copy("谱面标题", _settingsPanel.transform, 730, 296, 582, 24, 14, Muted);
-            _settingsChartTitle = Copy("", _settingsPanel.transform, 730, 320, 582, 26, 17, Ink, TextAnchor.MiddleLeft, true);
-            Copy("谱面作者", _settingsPanel.transform, 730, 352, 582, 24, 14, Muted);
-            _settingsChartArtist = Copy("", _settingsPanel.transform, 730, 376, 582, 26, 17, Ink);
-            Copy("谱面在建房时固定。如需更换谱面，请重新创建房间。", _settingsPanel.transform,
-                730, 410, 582, 44, 12, Muted, TextAnchor.UpperLeft);
-            Copy("对局模式", _settingsPanel.transform, 730, 458, 582, 24, 14, Muted);
-            _modeButtons[true] = Click("同步模式", _settingsPanel.transform, 730, 484, 150, 44, () => SelectMode(true));
-            _modeButtons[false] = Click("竞速模式", _settingsPanel.transform, 904, 484, 150, 44, () => SelectMode(false));
-            // ColorTint would repaint these on hover/exit and drop the selected colour.
-            _modeButtons[true].transition = Selectable.Transition.None;
-            _modeButtons[false].transition = Selectable.Transition.None;
-            Copy("同步：强制无敌；竞速：使用各自的 No Fail 设置", _settingsPanel.transform,
-                730, 536, 582, 24, 12, Muted, TextAnchor.UpperLeft);
-            _settingsStatus = Copy("", _settingsPanel.transform, 730, 584, 582, 46, 14, Muted, TextAnchor.UpperLeft);
-            Click("保存设置", _settingsPanel.transform, 1084, 700, 254, 58, SaveRoomSettings, true);
-            Click("取消", _settingsPanel.transform, 880, 700, 160, 58, CloseRoomSettings);
-            _settingsPanel.SetActive(false);
+            var service = RoomService.Instance;
+            if (_animating || _transitioning || service.Busy) return;
+            bool editing = room != null;
+            if (editing ? !room.IsHost : service.CurrentRoom != null) return;
+            _createName.text = room?.Name ?? "";
+            _createDescription.text = room?.Description ?? "";
+            _createCap.text = (room?.MaxPlayers ?? 8).ToString();
+            _createPort.text = (room?.Port ?? LanServer.DefaultPort).ToString();
+            _createPort.interactable = !editing;
+            _createPassword.text = "";
+            _hasExistingPassword = room?.HasPassword == true;
+            _createIsPublic = !_hasExistingPassword;
+            RefreshCreatePublicButton();
+            _modeGroup.SetActive(editing);
+            SelectMode(room?.SyncMode ?? true);
+            _reselectChart = false;
+            _chartPath.text = editing ? service.LocalChartPath : "";
+            Display(_selectedChartText, "点击选择 .adofai 谱面\n或拖放文件到窗口");
+            Display(_pathText, "");
+            if (editing) PreviewChart(new ChartDetails(service.LocalChartPath, room.ChartTitle, room.ChartArtist));
+            Display(_submitEditor.GetComponentInChildren<Text>(true), editing ? "保存设置" : "创建房间");
+            SetStatus(editing ? "选择新谱面并保存后，成员将自动同步。" : "");
+            Navigate(editing ? Page.Settings : Page.Create);
         }
 
         private void SelectMode(bool sync)
@@ -458,28 +440,9 @@ namespace AdofaiLANOnline
             {
                 if (item.Value == null) continue;
                 item.Value.targetGraphic.color = item.Key == _pendingSyncMode ? ActionColor : ControlColor;
-                var label = item.Value.GetComponentInChildren<Text>();
-                if (label != null) label.color = item.Key == _pendingSyncMode ? Accent : Ink;
+                var label = item.Value.GetComponentInChildren<Text>(true);
+                if (label != null) label.color = item.Key == _pendingSyncMode ? ActionInk : Ink;
             }
-        }
-
-        private void TogglePublic()
-        {
-            _pendingPublic = !_pendingPublic;
-            RefreshPublicButton();
-        }
-
-        private void RefreshPublicButton()
-        {
-            if (_settingsPublic == null) return;
-            _settingsPublic.targetGraphic.color = _pendingPublic ? ActionColor : ControlColor;
-            var label = _settingsPublic.GetComponentInChildren<Text>();
-            if (label != null)
-            {
-                label.text = _pendingPublic ? "公开房间 · 已开启" : "公开房间 · 已关闭";
-                label.color = _pendingPublic ? Accent : Ink;
-            }
-            if (_editPassword != null) _editPassword.interactable = !_pendingPublic;
         }
 
         private void ToggleCreatePublic()
@@ -492,102 +455,37 @@ namespace AdofaiLANOnline
         {
             if (_createPublic == null) return;
             _createPublic.targetGraphic.color = _createIsPublic ? ActionColor : ControlColor;
-            var label = _createPublic.GetComponentInChildren<Text>();
+            var label = _createPublic.GetComponentInChildren<Text>(true);
             if (label != null)
             {
                 label.text = _createIsPublic ? "公开房间 · 已开启" : "公开房间 · 已关闭";
-                label.color = _createIsPublic ? Accent : Ink;
+                label.color = _createIsPublic ? ActionInk : Ink;
             }
             if (_createPassword != null) _createPassword.interactable = !_createIsPublic;
             if (_createPasswordHint != null)
             {
                 _createPasswordHint.text = _createIsPublic
                     ? "公开房间：密码框已停用，任何人都能加入。"
-                    : "已关闭公开：填写密码后，加入房间需要输入密码。";
+                    : _hasExistingPassword ? "留空保留原密码，填写新密码可替换。" : "关闭公开后，请填写访问密码。";
             }
         }
 
         private void OpenRoomSettings()
         {
-            var service = RoomService.Instance;
-            var room = service == null ? null : service.CurrentRoom;
-            if (_settingsPanel == null || room == null || !room.IsHost || service.Busy) return;
-            _editName.text = room.Name ?? "";
-            _editDescription.text = room.Description ?? "";
-            _editPassword.text = "";
-            _editCap.text = room.MaxPlayers.ToString();
-            Display(_settingsChartPath, service.LocalChartPath ?? "");
-            Display(_settingsChartTitle, string.IsNullOrWhiteSpace(room.ChartTitle) ? "未命名谱面" : room.ChartTitle);
-            Display(_settingsChartArtist, string.IsNullOrWhiteSpace(room.ChartArtist) ? "未知艺术家" : room.ChartArtist);
-            _pendingSyncMode = room.SyncMode;
-            _pendingPublic = !room.HasPassword;
-            RefreshModeButtons();
-            RefreshPublicButton();
-            Display(_settingsPasswordHint, room.HasPassword
-                ? "当前：需要密码 · 密码留空表示不修改"
-                : "当前：公开房间 · 填写密码即可开启保护");
-            _settingsStatus.color = Muted;
-            Display(_settingsStatus, "");
-            ShowPanel(_settingsPanel, true);
-        }
-
-        private void CloseRoomSettings()
-        {
-            if (_settingsPanel != null) ShowPanel(_settingsPanel, false);
-        }
-
-        private void SaveRoomSettings()
-        {
-            var service = RoomService.Instance;
-            var room = service == null ? null : service.CurrentRoom;
-            if (room == null || !room.IsHost) return;
-            if (service.Busy)
-            {
-                _settingsStatus.color = Alert;
-                Display(_settingsStatus, "房间正在处理其他操作，请稍候再保存。");
-                return;
-            }
-            // null keeps the stored password, "" clears it. An empty field must never silently
-            // publish a protected room, so it only counts as "keep" when a password already exists.
-            string password;
-            if (_pendingPublic) password = "";
-            else if (!string.IsNullOrEmpty(_editPassword.text)) password = _editPassword.text;
-            else if (room.HasPassword) password = null;
-            else
-            {
-                _settingsStatus.color = Alert;
-                Display(_settingsStatus, "请填写密码，或把房间设为公开。");
-                return;
-            }
-            int capacity;
-            if (!int.TryParse(_editCap.text, out capacity)) capacity = 0;
-            var settings = new RoomSettings
-            {
-                Name = _editName.text,
-                Description = _editDescription.text,
-                Password = password,
-                MaxPlayers = capacity,
-                SyncMode = _pendingSyncMode
-            };
-            if (!service.UpdateRoom(settings))
-            {
-                _settingsStatus.color = Alert;
-                Display(_settingsStatus, string.IsNullOrEmpty(service.Error) ? "保存失败。" : service.Error);
-                return;
-            }
-            CloseRoomSettings();
-            SetStatus("房间设置已保存。");
+            var room = RoomService.Instance.CurrentRoom;
+            if (room?.IsHost == true) OpenEditor(room);
         }
 
         private GameObject BuildPasswordDialog()
         {
-            var shade = Surface("PasswordShade", _pageHost, ShellColor, 0, 0, 1380, 852).gameObject;
+            var shade = Surface("PasswordShade", _pageHost, ScrimColor, 0, 0, 1380, 852).gameObject;
             shade.GetComponent<Image>().raycastTarget = true;
-            Surface("PasswordCard", shade.transform, ShellColor, 386, 204, 580, 250);
-            Copy("房间需要密码", shade.transform, 430, 232, 490, 42, 22, Ink, TextAnchor.MiddleCenter, true);
-            _joinPassword = Field("JoinPassword", shade.transform, 432, 290, 488, 52, "输入房间密码", "", 64, InputField.ContentType.Password);
-            Click("取消", shade.transform, 432, 362, 180, 50, ClosePassword);
-            Click("加入", shade.transform, 740, 362, 180, 50, JoinPasswordRoom, true);
+            Surface("PasswordCard", shade.transform, CardColor, 386, 194, 580, 270);
+            Copy("需要访问密码", shade.transform, 430, 222, 490, 42, 22, Ink, TextAnchor.MiddleCenter, true);
+            Copy("请输入房主设置的密码以继续", shade.transform, 430, 266, 490, 24, 14, Muted, TextAnchor.MiddleCenter);
+            _joinPassword = Field("JoinPassword", shade.transform, 432, 306, 488, 52, "输入房间密码", "", 128, InputField.ContentType.Password);
+            Click("取消", shade.transform, 432, 382, 180, 50, ClosePassword);
+            Click("加入房间", shade.transform, 740, 382, 180, 50, JoinPasswordRoom, true);
             shade.SetActive(false);
             return shade;
         }

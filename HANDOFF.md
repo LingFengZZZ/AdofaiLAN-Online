@@ -1,129 +1,171 @@
 # AdofaiLANOnline 开发与验收交接
 
-> 本文用于把当前代码状态交接给后续开发/验收人员。它区分“代码存在”“静态/构建验证”和“真实联机实测”，不把未执行的测试描述为通过。
+> 交接对象：下一位接手开发/验收的人。
+> 本文把「代码存在」「构建通过」「实机跑过」「双端联机验证过」四种状态分开写，不把没做过的事说成通过。
+> 2026-12-13 更新。第 5、6、10 节保留旧版验收记录，本版验证见第 12 节。
 
-## 1. 项目与当前产物
+## 1. 结论速览
 
-- 工作区：`G:\\SystemFiles\\Desktop1\\AdofaiLAN Online`
-- 游戏：`E:\\Steam\\Steam\\steamapps\\common\\A Dance of Fire and Ice`
-- 当前 Mod 版本：**0.2.16**（AL26 房间协议，含完赛结算消息与房间设置）
-- 发行包：[AdofaiLANOnline-0.2.16.zip](dist/AdofaiLANOnline-0.2.16.zip)
-- 安装位置：`E:\\Steam\\Steam\\steamapps\\common\\A Dance of Fire and Ice\\Mods\\AdofaiLANOnline`
-- 重新构建并安装：从项目根目录运行 `bash ./build.sh install`。构建脚本会从 `Info.json` 读取版本号、重建 DLL、打包 zip，并覆盖安装目录中对应 DLL/清单/壁纸；更新前应先递增版本号，避免覆盖历史包。
+| 项 | 值 |
+|---|---|
+| 版本 | **0.4.1**（`src/AdofaiLANOnline/Info.json`） |
+| 协议魔数 | `AL27`（16 位大端长度前缀 + JSON，单帧上限 16384 字节） |
+| 发行包 | `dist/AdofaiLANOnline-0.4.1.zip`（本轮构建更新） |
+| 历史安装位置（本轮未安装） | `E:\Steam\Steam\steamapps\common\A Dance of Fire and Ice\Mods\AdofaiLANOnline` |
+| 当前 DLL SHA-256 | `B7886D8B3F2D16FF227924BDF4DC77F7DDAB029414E77131ABA8A8FC486C548C` |
+| 构建 | `dotnet build -t:Rebuild` + PowerShell 打包，0 警告、0 错误 |
+| 工作区 | `G:\SystemFiles\Desktop1\AdofaiLAN Online` |
 
-## 2. 目标功能状态
+**一句话状态**：核心链路（建房 → 谱面同步 → 准备 → 游玩 → 完赛结算 → 返回房间）在单机上跑通并有截图与日志；**双端联机的实时数据、结算、竞速模式仍未做过真实双机实测**。
 
-### 已实现的排行榜
+## 2. 环境、构建与安装
 
-- 局域网谱面中绘制透明/无面板边框的文字排行榜，位置初始在屏幕左侧；玩家名、X 准确率和七档命中数分行显示。
-- 鼠标左键可拖动排行榜；在排行榜可滚动区域内滚轮调整计数行滚动位置；坐标受屏幕边界约束。
-- 排序按 X 准确率降序；相同时按玩家名确定性排序。没有样本的玩家使用负分作为排序哨兵并显示占位符。
-- 七档显示顺序/颜色：TooEarly（紫）、VeryEarly（红）、EarlyPerfect（黄绿）、Perfect 区（绿，合并 PerfectMinus + XPerfect + PerfectPlus）、LatePerfect（黄绿）、VeryLate（红）、TooLate（紫）。
-- 主要实现位置：
-  - [AccuracyLeaderboard.cs](src/AdofaiLANOnline/AccuracyLeaderboard.cs)：颜色、排名、面板绘制、拖动和滚轮。
-  - [AccuracySampler.cs](src/AdofaiLANOnline/AccuracySampler.cs)：读取原版游戏 tracker 的 X 准确率和判定计数。
-  - [AccuracySnapshot.cs](src/AdofaiLANOnline/AccuracySnapshot.cs)：不可变快照与 7 个计数值。
-  - [LanRuntime.cs](src/AdofaiLANOnline/LanRuntime.cs)：按运行时状态采样，送给排行榜并调用房间同步。
+- 游戏：`E:\Steam\Steam\steamapps\common\A Dance of Fire and Ice`（Unity 2021 / Mono）
+- 目标框架：`net48`；依赖 `src/libs/0Harmony.dll`、`src/libs/UnityModManager.dll`（见 `src/libs/README.md`）
+- 构建：`bash ./build.sh`（打包）/ `bash ./build.sh install`（打包 + 覆盖安装 + 清 `*.cache`）
+- 版本号唯一真源是 `Info.json`；`build.sh` 从它读版本决定 zip 名，**改版本只改这里**。当前源码为 0.4.1。
+- 每次改动后构建到 dist 并核对 ZIP。仅在用户要求时安装。
 
-### 原版数据与同步路径
+## 3. 代码地图
 
-1. 仅当前 LAN `scnGame`、图表加载完成、非练习/自动模式、游戏状态允许时读取原版 player-one `marginTracker.percentXAcc`。
-2. X 准确率从 0..1 转成百分数 0..100；渲染时用原版 `RDUtils.XAccuracyToString` 格式化。
-3. 七档计数由原版 `GetHits(HitMargin...)` 提取，PerfectMinus/XPerfect/PerfectPlus 合并为正中档。
-4. `LanRuntime.PublishAccuracy` 大约每 0.2 秒采样；只有与上一快照不同才发送。
-5. `RoomService.SendAccuracy`、`Wire.AccuracyMessage/TryAccuracy`、服务端 relay 和 `AccuracyReceived` 将快照广播至房间。服务端按当前 round 校验，并有每客户端约 100ms 的节流。
+| 关注点 | 文件 |
+|---|---|
+| UMM 入口、Harmony 安装、组件挂载 | `Plugin.cs`、`ModSettings.cs` |
+| 房间服务端 / 客户端 / 帧编解码 | `LanServer.cs`、`LanClient.cs`、`Wire.cs`、`WireResults.cs` |
+| 房间生命周期与成员状态 | `RoomService.cs`、`RoomModels.cs`、`RoomConnection.cs` |
+| 房主改设置的校验链 | `RoomServiceSettings.cs`、`LanServerSettings.cs` |
+| 大厅 / 房间页 / 创建页 / 加入页 | `LobbyUI.cs`（`Build*` 系列）、`LobbyLayout.cs`（`Refresh*`、转场、页面切换） |
+| 共享样式与控件工厂 | `LobbyWidgets.cs`（色板、圆角、`Fill/Copy/Click/ClickSurface/Field/Surface`） |
+| 结算页 / 等待页 / 完赛倒计时 | `LobbyResults.cs`、`LanRuntimeResults.cs`、`RoundResult.cs`、`LanServerResults.cs`、`RoomServiceResults.cs` |
+| 谱面下载、装载、哈希校验 | `ChartSync.cs`、`ChartPackage.cs`、`ChartDrop.cs`、`ChartSelection.cs` |
+| 排行榜与采样 | `AccuracySampler.cs`、`AccuracyLeaderboard.cs`、`AccuracySnapshot.cs` |
+| 进度同步 / 开局放行 / 原版退场拦截 | `ProgressSync.cs`、`ReadyGate.cs` |
+| 缓动 | `UiMotion.cs`（`Ease` = InOutQuint，面板 0.22s、页面 0.28s） |
+| 临时巡览截图（**发布前处理**） | `UiTour.cs`，环境变量 `LAN_UI_TOUR=1` 时挂载 |
 
-代码位置：
-- [LanRuntime.cs:137–154](src/AdofaiLANOnline/LanRuntime.cs#L137-L154)
-- [RoomService.cs:290–297](src/AdofaiLANOnline/RoomService.cs#L290-L297)
-- [RoomService.cs:445–458](src/AdofaiLANOnline/RoomService.cs#L445-L458)（如行号变动，以 `AcceptAccuracy` 为准）
-- [Wire.cs](src/AdofaiLANOnline/Wire.cs)
-- [LanServer.cs](src/AdofaiLANOnline/LanServer.cs)
+## 4. 已实现功能（按模块）
 
-### 房主结束当前局
+### 4.1 大厅与房间
 
-- 用户确认的行为是“结束谱面，不结束房间”，且回答确认全体当前对局成员都回到房间。
-- 房主按钮调用 `RoomService.EndRound()`；服务端清空本轮 ready/playing 状态、保留房间成员/连接并广播 round-tagged `end` 消息；各客户端接受后清理自己的 chart 并使用原版加载器返回房间。
-- 成员自己的「退出房间」「退出到房间」行为尚未明确，仍显示 `（待补充：…）`，不应擅自补成断开或单人退出动作。
-- AL26 与版本在 [Wire.cs](src/AdofaiLANOnline/Wire.cs) / [Info.json](src/AdofaiLANOnline/Info.json)。双方需使用相同 0.2.9，旧 AL25/0.2.7 不兼容。
+- 大厅：昵称、保存昵称、创建房间、添加房间、房间列表、一起玩卡片、返回游戏。
+- 创建页：房间名 / 简介 / 密码 + 公开开关 / 监听端口 / 人数上限 / 谱面拖放或手填路径。
+- 房间页：房间资料卡、当前谱面卡、判定与模式卡（宽判 / 标判 / 严判 + 对局模式副标题）、玩家列表、载入谱面、退出房间、房主「高级设置」。
+- 房主「高级设置」复用创建表单，可换谱和修改房间信息。密码三态保留，监听端口固定。
+- 人数上限不得低于当前人数（服务端 `LanServer.UpdateSettings` 拒绝）；保存走 `UpdateRoom → Publish()`，只改元数据，成员不掉线。
 
-## 3. 验证证据与明确边界
+### 4.2 谱面
 
-### 已取得的证据
+- 房主选 `.adofai`（按钮浏览、拖入窗口、手填路径三种方式）。
+- 成员加入时若谱面哈希不匹配会自动下载并装入临时包，加载用 `scrController.LoadCustomLevel`。
 
-- 最终 `dotnet build src/AdofaiLANOnline/AdofaiLANOnline.csproj -t:Rebuild -v q --nologo`：**0 warning / 0 error**。
-- 原版 X 准确率 sampler 针对已安装游戏程序集的独立 net48 编译检查：曾通过，**0 warning / 0 error**。
-- 0.2.4 `Player.log` 确认 UMM 读取 `Info.json`、`Version '0.2.4'. Loading.`、Mod `Active.`，之后日志出现“原版黑屏转场完成，已进入联机大厅”。
-- 0.2.4 zip CRC/integrity 检查通过，内容包括 DLL/Info.json/wallpaper；安装 DLL、清单、壁纸 SHA-256 与构建目录一致。此前校验的 DLL SHA-256：`c25bbafd7776dd378bc95fc3e099a4451c9fdf5c3de56733cc0c8be528163940`。
-- 曾直接查看过真实游戏内谱面截图：左侧排行榜显示玩家名及七色计数行、没有可见背景面板。但当时处于极低谱面进度/准备初段，准确率格为占位符、计数为 0；这不是实时 accuracy 更新或判定计数变化的验收。
+### 4.3 对局模式（房间级）
 
-### 尚未完成的实测（不得报告为通过）
+- `room` 消息携带 `syncMode`；客户端缺省按 `true`（同步）处理，兼容旧包。
+- 同步：`ChartSync` 设 `GCS.useNoFail = true`，全员无敌。
+- 竞速：沿用各自本机 `GCS.useNoFail`；退出谱面时按捕获值还原。
+- 模式只在「高级设置」里由房主改，房间页只读展示。
 
-- Ready 后原版 X 准确率是否从占位符更新，以及准确率格式/排名是否随游玩动态变化。
-- 实际击中后七档计数是否增加、颜色和计数是否稳定对应正确档位。
-- 鼠标拖动与边界夹紧、滚轮滚动和多行裁剪的实际交互。
-- 两个 0.2.6 客户端间 X/七档数据实时同步。
-- AL25 `end` 消息的双端现场验证：结束本局后两边回到房间、房间连接保留、可以再次开局。
+### 4.4 排行榜 / 结算 / 返回
 
-- **画面与双端验收仍待完成。**0.2.7 已在本机通过自动化开局与返回房间检查，验证范围见下文。
+- 排行榜：左侧透明文字列表，X 准确率 + 七档计数（PerfectMinus/XPerfect/PerfectPlus 合并为正中档），可拖动、可滚轮。
+- 完赛：`CheckFinish` 提交成绩 → 5 秒倒计时「N 秒后进入结算」→ `ADOBase.conductor.song.Stop()` 停音乐 → 官方加载器回 `scnLevelSelect` → 再开大厅显示结算或等待页。
+- 结算门槛：本轮在册玩家全部提交完成成绩；**失败/撞死不等于完成**，其余人进入等待页，等待页提供「离开房间」。
+- 排序：X 准确率降序 → XPerfect 降序 → 昵称；缺失字段显示 `--`。
+- 「返回房间」只影响点击者本机；房主「结束游戏」让全员回房间并丢弃本局结算。
+- `ReadyGate` 在联机场景里拦截原版 `Won_Update` 的退场输入、`QuitToMainMenu`、`PortalTravelAction`，避免落回官方选关页。
 
-## 4. 后续验收操作清单
+### 4.5 UI 体系（0.2.16 / 0.2.17 定稿）
 
-### 单客户端排行榜检查
+- 结构：壁纸 → `Veil`（压暗层）→ shell → 页面 → 表单 / 卡片。
+- 透明度沿用 0.50；分段配色：shell `0.02/0.03/0.05`、card `0.16/0.18/0.24`、control `0.11/0.125/0.17`、field `0.03/0.035/0.055`（输入框凹陷）、action `0.20/0.45/0.78`；文字 `Ink 0.95/0.965/0.985`、`Muted 0.62/0.68/0.78`、`Accent 0.50/0.82/1.0`、`Alert 1.0/0.62/0.55`；遮罩 `ScrimColor` alpha 1.0。
+- 圆角：卡片 `CardCorner = 22`、控件 `ControlCorner = 12`。
+- 动效：页面切换位移 + 1% 缩放；表单之间 ±86 / ±10 位移；所有浮层（设置、密码框、结算/等待）统一走 `ShowPanel` 淡入淡出 0.22s。
+- 版式基线：卡片 y=164 / 高 500，页内左右卡 `42/640` 与 `704/634`，右下按钮行 y=700，按钮右缘 1338。
 
-1. 用户先把 ADOFAI 放到前台，确认正在运行 0.2.7。
-2. 创建房间并选取已读入的本机谱面；开始当前谱面并点击游戏内「准备」，使 host-ready gate 放行。
-3. 在真实游玩阶段截图：记录排行榜是否仍在左侧、准确率是否由占位符更新、七档是否因命中变化。
-4. 在排行榜内部拖动至不同屏幕位置，检查是否夹在视口边界；对超过视口的多人列表滚动滚轮。
-5. 结束谱面或正常退出测试房间；保留日志与截图作为验收件，不把本地显示替代联机证据。
+## 5. 验证证据
 
-### 双端数据/结束局检查
+### 5.1 真正跑过的
 
-1. 同一 LAN/VPN 上使用两台装有 UMM 的 ADOFAI，双方均使用 AdofaiLANOnline 0.2.9 / AL26。
-2. Host 创建房间；Client 加入并完成自动下载/安装；Host 开局，两侧分别准备。
-5. 双端结算验收：两边均完赛后都进入结算页，查看双方 X 准确率、XPerfect 和七档判定；在成员端点「返回房间」，确认仅该成员离开当前对局且双方仍在房间，房主随后返回也不触发官方选谱场景。
+- `bash ./build.sh install`：0 warning / 0 error，zip 与安装目录一致。
+- 单机巡览（`LAN_UI_TOUR`）自动打开大厅 → 建房（谱面 `E:\ADOFAI\ADOFAI谱面\plum_terrasphere\main.adofai`）→ 房间页 → 更多设置 → 取消 → 返回大厅 → 创建页，截图见 [.ui-shots/0.2.17](.ui-shots/0.2.17)。
+- `Player.log` / UMM 日志确认 Mod 加载、版本读取、进入大厅、无异常栈。
+- 本机回环测试（早前用 net48 控制台 + `Newtonsoft.Json` 13.0.3 跑通）：改名/简介/人数上限/密码标记能到达成员；人数超限被拒；改密码后空密码加入被拒、正确密码可加入。
+- 单人模拟开局 → Won → 退场拦截 → 结算页 → 返回房间，房间保留（**模拟成绩，不是真实游玩**）。
 
-## 5. 不要误判的事项
+### 5.2 只有静态/构建验证
 
-- 构建通过不等于 GUI/游戏运行时功能全部验收。
-- UMM `Active` 和进入 Mod 大厅不等于已经进入谱面或验证排行榜交互。
-- 约 0.07% 谱面进度时出现占位符，不足以证实 accuracy sampler 失效；需要进入采样允许的实时游玩状态再查。
-- 单机本地显示不验证远端 relay、round 校验、断线状态或 AL26 全员完赛结算逻辑。
-- 没有新建自动化或双端测试工程；当前仓库 glob 未发现 `tests`/`*.sln` 测试套件。
+- 竞速模式是否真的不无敌（需要双机 + 真实谱面）。
+- `syncMode` 双端同步（只做了代码路径核对与单机回环）。
+- 结算页 / 等待页 / 游戏内 IMGUI 按钮的视觉（本轮未重拍）。
+- 创建页在本轮对齐改动后的视觉（改动已编译，**截图未取得**）。
 
-## 6. 当前工作区状态
+### 5.3 明确没做
 
-- 版本与协议魔数：0.2.9 / AL26。
-- 0.2.9 `dotnet build ... -t:Rebuild`：0 warning / 0 error；发行 ZIP 完整性检查通过，包含 DLL/Info.json/wallpaper2。
-- 构建目录、安装目录和 ZIP 内 DLL SHA-256 相同：`7d64f5546d2d91b26335019bda1700428a449b27e6d24d6e17c37631d7d8fcba`。
-- 最终安装包：[dist/AdofaiLANOnline-0.2.9.zip](dist/AdofaiLANOnline-0.2.9.zip)；已安装到 E 盘游戏 Mod 目录。
-- 完赛跳选谱修复：联机谱面在原版 `Won_Update` 期间禁用原版退场输入；使用独立 `finish` 消息按 round 收集每位参与者的最终准确率、七档数和 XPerfect。
-- 所有开局在册玩家均提交完成成绩后，房主广播统一排序结算页；准确率降序、同率时 XPerfect 降序、仍同率时按昵称排序。提前返回的玩家本机先回房间，不影响其他人；房间状态标记本局尚未结束，防止再次开局。断线成员从完成集合和 roster 移除后再检查门槛。
-- 结算页属于房间 UI，同屏显示昵称、准确率、XPerfect 和七档分布；数据缺失用 `--`。按钮和 Esc 共用仅本机返回流程。
-- **0.2.9 移除"结算后驻留 scnGame"的设计**：点「返回房间」、等待页断线、成员「退出房间/退出到房间」都统一用原版加载器回到 `scnLevelSelect` 并重新打开大厅房间页。这样下一轮开局仍走已验证的"选关页 → scnGame"路径，不再依赖同场景重载。
-- **完赛后 5 秒倒计时**：`CheckFinish` 提交成绩后，用原版 `scrUIController` 的画布和 `txtCongrats` 字体显示"X 秒后进入结算"，到点后用官方加载器退出谱面，再在选关场景上打开结算页或等待页。
-- **退出谱面前停止谱面音乐**：倒计时结束时调用 `ADOBase.conductor.song.Stop()`，解决音乐长于谱面时回房间仍在播放的问题。
-- **结算页不再驻留谱面场景**：结算数据先缓存，等官方转场回到大厅后再显示；倒计时期间收到结算也只缓存，不打断退出。
-- **诊断日志**：完赛瞬间记录 `currFloor.seqID`、`listFloors.Count`、`currentSeqID`、`useNoFail`，用于定位"最后一个方块被跳过"的报告，尚未取得实跑日志。
-- 结算/等待期间按 Esc 不再弹原版暂停菜单（避免其 Quit 项绕过转场直接落回选关页）；房间页改用界面按钮离开。
-- **UMM 快捷入口（0.2.11）**：UMM 设置面板新增「打开联机大厅界面」按钮，调用 `LobbyUI.OpenFromMenu()` 直接打开大厅，不必走到白色水晶旁的传送门。
-- **更多设置遮罩修正**：设置面板改挂到 `_pageHost` 并铺满不透明底色，不再继承房间页的 CanvasGroup（0.2.10 时底部的判定按钮与「载入谱面」会透出来）；房间消失时自动关闭。
-- 界面截图验收：[.ui-shots/0.2.17](.ui-shots/0.2.17) 4 张（大厅主页、房主房间页、更多设置、创建房间），由临时 `LAN_UI_TOUR` 巡览用 `ScreenCapture` 自动拍摄，验收后临时代码已删除（截图时点需在每次 `Shot` 后空两帧，否则同一帧内点击会污染上一张）。旧图见 [.ui-shots](.ui-shots) 下 5 张。
-- 房主「更多设置」（0.2.10）：房间页谱面卡片内新增仅房主可见的「更多设置」按钮，打开后复用创建房间的左右卡片布局与控件风格，可改房间名、简介、密码、人数上限、谱面标题与作者（谱面标题/作者自 0.2.17 起为只读）；监听端口与谱面文件不在其中（谱面只读并提示需重建房间）。保存走 `RoomService.UpdateRoom → LanServer.UpdateSettings`，只改元数据后 `Publish()`，谱面哈希不变，成员不会被踢线；人数上限不得低于当前人数。
-- 等待页新增「离开房间」按钮，作为"有人永不完成"时的唯一出口。
-- 结算广播的帧编码失败会记日志并保持未结算，而不是在房间锁内抛异常拆连接。
-- 房主「结束游戏」按约定直接结束本轮：服务端清空本轮完成集合与结算数据，所有参与者收到 `end` 后回到房间，本局结算不再展示。
-- 自动验收日志记录（0.2.8 时构建）：本机模拟单人开局、胜利、原版返回输入拦截、结算显示、XPerfect 排序/七档结构，以及点击返回后房间保留。该测试模拟 Won 状态和成绩，**不是实际游玩胜利或双端测试**。
-- 0.2.9 的返回路径改动**尚未做游戏内运行验证**，仅通过编译与打包校验。
-- **0.2.13**：设置面板卡片高度 530→570、按钮下移到 680，底部留白与创建页接近；新增 UMM 开关「联机谱面强制无敌（No Fail）」，默认保持开启（行为与 0.2.12 一致），关闭后 `ChartSync` 使用玩家自己的 `GCS.useNoFail`，并在退出谱面时按捕获值还原。
-- **0.2.17 房间设置按创建房间逻辑重做 + 配色分层**：面板字段、顺序、控件和间距与创建页一致（名称/描述/密码/人数上限），并给每个字段单独加了标签——设置面板是预填状态，placeholder 会被值遮住，此前打开后四个字段都没有标签。密码改成三态：`null` 保持、`""` 取消、其他值设置，另加「公开房间」开关，避免只改人数就把房间静默变公开。谱面标题/作者改回只读展示（真实来源是建房时解析的 `.adofai`，此前当成可编辑文本写回，房间显示与实际谱面脱节）：`RoomSettings` 去掉 `ChartTitle/ChartArtist`，`LanServer.UpdateSettings` 不再写 `_title/_artist`，`RoomService.UpdateRoom` 只校验名/简介/密码/人数与对局模式。房间页判定卡标题改「判定与模式」，判定按钮下新增「对局模式 · 同步（强制无敌）/竞速（各自 No Fail）」，不再把模式塞进判定副标题。配色：壁纸是彩色星云，同一组半透明颜色在亮处发白、暗处发蓝，故在壁纸与界面之间加一层 `VeilColor` 压暗；面板透明度仍沿用 0.50，颜色改中性深蓝灰并分层——shell `0.02/0.03/0.05`、card `0.16/0.18/0.24`、control `0.11/0.125/0.17`、field `0.03/0.035/0.055`、action `0.20/0.45/0.78`，输入框单独用 `FieldColor` 形成凹陷；文字 `Ink 0.95/0.965/0.985`、`Muted 0.62/0.68/0.78`、`Accent 0.50/0.82/1.0`、`Alert 1.0/0.62/0.55`。
-- **0.2.16 动效与样式统一**：所有面板（设置、密码框、结算/等待）改用统一的 `ShowPanel` 淡入淡出（`UiMotion.Ease`，0.22s），代替原来的 `SetActive` 硬切；`ShowPanel` 记录目标状态，避免淡出期间每帧被 `RefreshPlayers` 重启导致卡住。页面切换在原有位移 + 共享框架尺寸插值上增加 1% 缩放（旧页 1.0→0.99，新页 0.99→1.0）；表单之间改为 ±86px 水平 + ±10px 垂直 + 缩放，接近"平滑"交替换位。圆角拆成两个常量：卡片 `CardCorner = 22`、控件 `ControlCorner = 12`，按钮不再在 44px 高度下变成胶囊。遮罩统一为单个 `ScrimColor`（alpha 1.0）：此前设置面板 1.0、结算页 0.68；0.92/0.97 试过会透出底层文字，最终取完全不透明。
-- **0.2.15 UI 绘制修复**：创建页/房间页的容器左右各内缩 42（可用宽 1296），但卡片和按钮此前按 1352 摆放，右边缘超出 56–60px、左右边距不对称；现已把右卡、谱面区、玩家卡、列表与右下按钮统一收到 1296。设置面板改为与创建页同一套绝对坐标（左卡 42/640、右卡 704/634、按钮右边缘 1338），不再比创建页偏右 60px。底部「取消/创建房间」「取消/保存设置」与「更多设置/退出房间」「同步/竞速」的间距从 12–18px 提到 32–44px，避免 22px 圆角互相咬合。模式按钮关闭了 `Selectable` 的 ColorTint，防止选中色在鼠标移出时被重置为白色。房间页判定副标题缩短为「判定 · 同步模式」，避免长文本在 394px 宽内换行被截断。
-- **0.2.14 对局模式改为房间级**：`room` 消息新增 `syncMode`；房主在「更多设置」里选「同步模式」（强制无敌）或「竞速模式」（使用各自 No Fail 设置），保存后广播给所有成员，成员加载谱面时按房间模式设置 `GCS.useNoFail`。UMM 里的本地强制无敌开关已移除。
-- **「最后一个方块不用按也结算」的定性**：反编译确认 `scrPlayer.Die()` 在 `noFail` 下走 `noFailInfiniteMargin = true; Hit(null);`，即每次 miss 会被自动补成一次命中并前进；`scrPlayer` 还把角度容差放宽到 `minAngleMargin * 1.01`。因此这是强制 No Fail 的原版后果，不是结算流程 bug。需要严格按键时把上述开关关掉。
-- **0.2.12 修复清单**：UMM 入口在对局中拒绝打开，并检查转场/结算状态；结算页打开时强制关闭设置面板；结算页期间仍刷新房间信息；完赛诊断日志每局只写一次，避免提交失败时每帧刷屏；`UpdateRoom` 的忙碌分支给出明确错误；设置面板提示改用中性色，只有失败才转红；「更多设置」移到房间页顶部工具条并恢复谱面信息高度；设置面板新增页面标题、内容整体下移；清理 `obj/bin` 里的旧巡览构建。
-- 房间设置协议验证（本机回环）：成员能收到改名/简介/标题/作者/人数上限/密码标记；人数上限低于当前人数被拒；改密码后空密码加入被拒、正确密码可加入。
-- 仍未修：设置面板按钮下方留白（与创建页布局一致，刻意保留）；`_pageHost` 显隐耦合用「结算打开即关面板」兜住，未重构为独立层。
-- **未验证项**：真实谱面完赛、多人同步与真实准确率/判定、逐像素 UI 检视、0.2.9 返回转场。
-- **已确认口径**：正常玩法是全员开无敌同步通关；失败/撞死不算完成本局，其余玩家继续等待（等待页提供「离开房间」作为自愿退出）；房主中途「结束游戏」时全员直接回房间并丢弃本局结算。
-- 已知未修：`AccuracySampler._unsupported` 一旦置位会在整个进程禁用准确率。
+- 真实双机联机的准确率/判定实时同步、全员结算、断线重连。
+- 跨网段（VPN）链路、丢包与超时处理。
+- macOS / Linux。
+
+## 6. 本轮未提交验证的改动（0.2.17 之后，工作区已 commit）
+
+创建页对齐「更多设置」面板的同一套版式基线：
+
+- 卡片 `y=178/高530` → `y=164/高500`；按钮行 `555` → `536`（绝对 700）。
+- 房间名 / 简介 / 密码三处补 14px 字段标签（原来只有 placeholder，填入后失去语义）：`(26,62)`、`(26,148)`、`(26,284)`，字段下移到 `88 / 174 / 310`。
+- 密码旁新增「公开房间 · 已开启/已关闭」开关（`(426,310,188,48)`），开启时密码框 `interactable=false`，下方 13px 状态说明；`CreateRoom` 用 `_createIsPublic ? "" : 密码`。
+- 谱面路径字段宽 608 → 582（右内边距回到 26），`_pathText` 同步收窄、字号 14 → 13。
+- 谱面拖放区改用 `FieldColor` 凹陷底、提示文字 19 白 → 17 `Muted`，长说明 14 → 13。
+
+**状态**：编译通过、已安装；截图未取得（巡览脚本启动后进程未存活到抓帧，需先解决启动方式，见 §8）。
+
+## 7. 已知问题与待办
+
+1. **创建页截图待补**：改完后没有实机截图确认，`.ui-shots/0.2.17/04-create.png` 仍是旧布局，README 已暂时不引用它。
+2. **`UiTour.cs` 在版本库里**：`LAN_UI_TOUR` 未设时不会挂载，对玩家无影响；若不想发布带巡览代码的包，删文件 + 去掉 `AdofaiLANOnline.csproj` 里 `UnityEngine.ScreenCaptureModule` 引用 + `Plugin.cs` 的挂载行，再重建。
+3. **结算页 / 等待页视觉未重拍**，只有逻辑验证。
+4. **竞速模式**未做双机实测。
+5. `AccuracySampler._unsupported` 一旦置位会在整个进程禁用准确率（未修）。
+6. 设置面板按钮下方留白偏大，与创建页刻意保持一致，未修。
+7. 0.4.0 已将设置改成独立页面。实机需确认返回和取消不会退出房间。
+8. `dist/AdofaiLANOnline/` 里会残留 `UnityEngine.ScreenCaptureModule.dll`（不进 zip，仅构建目录）。
+
+## 8. 下一任接手第一步
+
+1. `git log --oneline` 确认基线，`bash ./build.sh install` 复现构建。
+2. 解决「启动游戏后抓不到帧」：用 `cmd /c start` 或独立 job 启动（前台 `&` 会随 shell 退出被回收），再跑一次巡览补创建页截图。
+3. 双机验收按 §5.3 的顺序做：先竞速模式不无敌，再准确率/判定实时同步，最后全员结算与「返回房间」。
+4. 每轮实机验证后关闭游戏进程，清理 `obj/bin/*.cache` 与临时截图目录。
+
+## 9. 不要误判的事项
+
+- 构建通过 ≠ 界面或联机逻辑验收。
+- UMM 显示 `Active`、能进大厅 ≠ 已验证排行榜或结算。
+- 单人模拟 Won 的成绩 ≠ 真实游玩成绩。
+- 同步模式下最后一个方块自动结算 = 原版 No Fail 的机制（`scrPlayer.Die()` → `noFailInfiniteMargin = true; Hit(null);`），不是结算 bug。
+- 换谱必须走 chartChanged，常规 room 消息仍校验谱面哈希。
+- 透明面板是全屏遮罩，动画只做 alpha 不做缩放，否则会露边。
+
+## 10. 2026-12-12 UI 重构状态
+
+当时源码版本为 **0.3.2**。版本采用 `0.大版本.小版本`：大版本用于较大代码更新或严重 Bug 修复，小版本用于维护补丁或小功能。本次全界面半透明视觉调整属于维护补丁，协议魔数仍为 `AL26`。
+
+本轮修改范围限制在 Mod 自有界面构建代码，涉及 `LobbyWidgets.cs`、`LobbyUI.cs`、`LobbyLayout.cs`、`LobbyResults.cs`、`AccuracyLeaderboard.cs`、`ModSettings.cs`。未修改原版大厅、选关页、谱面 UI、原版 HUD 或其他 Mod UI。网络协议、房间服务、谱面同步、准备与结算状态逻辑保持原样。
+
+完成内容包括：深海蓝高对比色板与卡片描边、统一控件尺寸和字号、重新布局大厅和房间表单、整理房间详情与成员列表、更新密码弹窗和结算页、为游戏内排行榜增加暗色面板和拖动提示、整理 UMM 设置面板。维护补丁统一按钮圆角为 10px 和 0.82 透明度；页面框架 0.58、卡片 0.68、输入框 0.52、遮罩 0.46，所有主面板和 UMM 面板为半透明。
+
+验证状态：本轮构建和 `dist/AdofaiLANOnline-0.3.2.zip` 打包通过，0 warning / 0 error。尚未实机检查 UI 截图、不同分辨率布局、输入交互和游戏内 IMGUI 显示。未安装到游戏目录。
+
+源码回滚副本：`.ui-animation-backup-20261212/`。本轮临时构建目录：`.ui-animation-build/`。
+
+## 11. 0.4.0 / AL27（2026-12-13）
+
+- Page.Settings 与 Page.Create 共用 BuildCreateForm、OpenEditor、SubmitEditor、浏览与拖放。设置页预填现有值，保存成功或取消返回房间。背景按灰度加载，普通按钮和卡片降低透明度，下载条使用 8px 高的圆弧轨道及填充。
+- 房主在全员回房、无进行中的传输时换谱。RoomService 在后台打包，LanServer 在锁内检查状态并编码成功后再提交。成员从 chartChanged 接收新清单，复用入房下载和双哈希校验，全员确认安装前禁止开局。回合编号与对局占用分开判断。旧 AL26 客户端需升级。
+- 发行包 SHA-256 为 16154F09E7C7574188A97DE0FCE976273A425BB069FBAC199204717BA9BC28D9。三个归档条目逐一与 dist 构建文件比对一致。回滚副本为项目根目录 .backup-before-0.4.0.zip。
+- 本机回环以实际房间和传输源码运行，替代日志和目录配置，使用最小测试谱。建房、加入、首次安装、缺资源回退、换谱、对局中拒绝换谱、结束后换回和第二局启动均通过。未安装，未实测 Unity UI 或双机游玩。
+
+## 12. 0.4.1 / AL27（2026-12-13）
+
+- ChartSelection.TryRead 允许预览解析失败时使用文件名。ChartPackage.References 在打包和安装两端采用相同的处理，解析失败只传原谱，缺失的媒体跳过。保留本地路径、大小、归档条目与哈希校验。双方需更新才能使用该兼容行为。
+- 壁纸读取保留 RGB。深色框架、卡片、输入框和按钮背景的 alpha 分别为 0.38、0.50、0.56、0.66。排行榜和 UMM 控件共用配色。未修改游戏原版 UI。
+- 构建 0 警告、0 错误。ZIP SHA-256 为 A16C2BC567DE2B0E26D18B87D471734C429128CB6DB3A6FCAB56F189799A5476，三个条目均与构建目录逐文件核对。
+- 本机回环使用房间和传输源码，替代日志及下载目录配置。非 UTF-8、缺 settings、截断 JSON、缺音频、含媒体引用五种测试谱均逐字节一致，媒体测试文件与作者信息也已核对。未安装到游戏，尚未验证实机显示、实际游玩或双机联机。

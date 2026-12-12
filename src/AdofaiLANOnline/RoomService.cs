@@ -21,6 +21,7 @@ namespace AdofaiLANOnline
         private CancellationTokenSource _cancel;
         private Task _cleanup;
         private Task<string> _download;
+        private string _downloadHash;
         private CancellationTokenSource _downloadCancel;
         private LanServer _server;
         private LanClient _client;
@@ -124,19 +125,8 @@ namespace AdofaiLANOnline
                         Nickname = name;
                         CurrentRoom = client.InitialRoom;
                         Save(CurrentRoom);
-                        _downloadCancel = new CancellationTokenSource();
-                        var token = _downloadCancel.Token;
-                        _download = Task.Run(() =>
-                        {
-                            Plugin.Log("开始下载联机谱面包。文件长度: " + client.PackageLength);
-                            string path = client.DownloadChart(scoreDirectory, token, status =>
-                            {
-                                if (status == "installing") Plugin.Log("谱面包传输完成，开始校验并安装。");
-                            });
-                            Plugin.Log("谱面包已校验并安装: " + path);
-                            if (HashChart(path, token) != client.InitialRoom.ChartHash) throw Wire.Bad();
-                            return path;
-                        });
+                        _round = client.InitialRound;
+                        BeginDownload(client, client.InitialOffer, CurrentRoom.ChartHash, scoreDirectory);
                     };
                 });
             }
@@ -205,7 +195,7 @@ namespace AdofaiLANOnline
             {
                 string fullPath = LocalPath(path);
                 if (HashChart(fullPath, cancel) != room.ChartHash) throw new RoomException("本机谱面与房主谱面不一致。");
-                return () => { if (!cancel.IsCancellationRequested && CurrentRoom?.Started == false && CurrentRoom.ChartHash == room.ChartHash) LocalChartPath = fullPath; };
+                return () => { if (!cancel.IsCancellationRequested && CurrentRoom?.Started == false && _download == null && LocalChartPath != null && CurrentRoom.ChartHash == room.ChartHash) LocalChartPath = fullPath; };
             });
         }
 
@@ -355,6 +345,16 @@ namespace AdofaiLANOnline
             var room = CurrentRoom;
             switch (Wire.Text(message, "t", 16))
             {
+                case "chartChanged":
+                    var next = LanClient.Parse(message, room.Ip, room.Port, out int sequence);
+                    if (sequence != _round || next.RoundOccupied || room.RoundOccupied || InRound || _download != null)
+                        throw Wire.Bad();
+                    var offer = new LanClient.ChartOffer(message);
+                    CurrentRoom = next;
+                    Save(next);
+                    ResetLocalResults();
+                    BeginDownload(_client, offer, next.ChartHash, ModSettings.ScoreDirectory);
+                    break;
                 case "room":
                     var state = LanClient.Parse(message, room.Ip, room.Port, out int round);
                     if (state.ChartHash != room.ChartHash || round < _round) throw Wire.Bad();
@@ -409,6 +409,26 @@ namespace AdofaiLANOnline
             RoundReleased?.Invoke();
         }
 
+        // Joining and changing charts share one download, verification and installation path.
+        private void BeginDownload(LanClient client, LanClient.ChartOffer offer, string chartHash, string directory)
+        {
+            LocalChartPath = null;
+            Error = "";
+            _downloadHash = offer.Hash;
+            _downloadCancel = new CancellationTokenSource();
+            var token = _downloadCancel.Token;
+            _download = Task.Run(() =>
+            {
+                Plugin.Log("开始下载联机谱面包。文件长度: " + offer.Length);
+                string path = client.DownloadChart(offer, directory, token, status =>
+                {
+                    if (status == "installing") Plugin.Log("谱面包传输完成，开始校验并安装。");
+                });
+                if (HashChart(path, token) != chartHash) throw Wire.Bad();
+                return path;
+            });
+        }
+
         private void FinishDownload()
         {
             if (_download?.IsCompleted != true) return;
@@ -420,7 +440,7 @@ namespace AdofaiLANOnline
             {
                 string path = download.GetAwaiter().GetResult();
                 var installed = Wire.Make("installed");
-                installed["hash"] = _client.PackageHash;
+                installed["hash"] = _downloadHash;
                 LocalChartPath = path;
                 if (!_client.Send(installed)) throw new RoomException("无法确认谱面安装，请重新加入房间。");
                 Plugin.Log("谱面下载、校验、安装和服务端确认均已完成。");
@@ -436,7 +456,7 @@ namespace AdofaiLANOnline
                     if (_client != null && !_client.Closed)
                     {
                         var failed = Wire.Make("installFailed");
-                        failed["hash"] = _client.PackageHash;
+                        failed["hash"] = _downloadHash;
                         failed["reason"] = reason.Length > 128 ? reason.Substring(0, 128) : reason;
                         _client.Send(failed);
                     }

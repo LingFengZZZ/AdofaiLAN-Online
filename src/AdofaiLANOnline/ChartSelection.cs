@@ -22,7 +22,7 @@ namespace AdofaiLANOnline
 
     internal static class ChartSelection
     {
-        private const long MaxChartBytes = 16 * 1024 * 1024;
+        internal const long MaxChartBytes = 16 * 1024 * 1024;
         private static readonly Encoding Utf8 = new UTF8Encoding(true, true);
         private static readonly char[] InvalidPathCharacters = { '\0', '"', '<', '>', '|', '*', '?' };
 
@@ -52,57 +52,15 @@ namespace AdofaiLANOnline
                         return false;
                     }
 
-                    using (var text = new StreamReader(stream, Utf8, detectEncodingFromByteOrderMarks: false))
-                    using (var json = new JsonTextReader(text) { MaxDepth = 64, DateParseHandling = DateParseHandling.None })
+                    // The game interprets the original bytes. Preview failures must not block sync.
+                    var fallback = PreviewText(Path.GetFileNameWithoutExtension(fullPath));
+                    try { details = ReadPreview(stream, fullPath, fallback); }
+                    catch (Exception ex) when (ex is JsonException || ex is DecoderFallbackException)
                     {
-                        if (!ReadContent(json) || json.TokenType != JsonToken.StartObject)
-                            throw new JsonReaderException();
-
-                        string title = null, song = null, artist = null, author = null;
-                        bool hasSettings = false;
-                        while (ReadProperty(json, out var name))
-                        {
-                            if (name != "settings")
-                            {
-                                json.Skip();
-                                continue;
-                            }
-
-                            if (json.TokenType != JsonToken.StartObject)
-                                throw new JsonReaderException();
-
-                            hasSettings = true;
-                            while (ReadProperty(json, out var key))
-                            {
-                                if (json.TokenType != JsonToken.String)
-                                {
-                                    json.Skip();
-                                    continue;
-                                }
-
-                                var value = ((string)json.Value).Trim();
-                                if (value.Length == 0) continue;
-                                switch (key)
-                                {
-                                    case "title": title = value; break;
-                                    case "song": song = value; break;
-                                    case "artist": artist = value; break;
-                                    case "author": author = value; break;
-                                }
-                            }
-                        }
-
-                        if (!hasSettings || ReadContent(json))
-                            throw new JsonReaderException();
-                        details = new ChartDetails(fullPath, title ?? song ?? Path.GetFileNameWithoutExtension(fullPath),
-                            artist ?? author ?? string.Empty);
-                        return true;
+                        details = new ChartDetails(fullPath, fallback, string.Empty);
                     }
+                    return true;
                 }
-            }
-            catch (Exception ex) when (ex is JsonException || ex is DecoderFallbackException)
-            {
-                error = "谱面不是有效的 UTF-8 .adofai 文件，或缺少 settings。";
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
                 ex is ArgumentException || ex is NotSupportedException || ex is System.Security.SecurityException)
@@ -110,6 +68,63 @@ namespace AdofaiLANOnline
                 error = "无法读取谱面。请确认文件存在且可访问。";
             }
             return false;
+        }
+
+        // Title and artist are optional display fields with a 128-character wire limit.
+        private static string PreviewText(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            int length = Math.Min(value.Length, 128);
+            if (char.IsHighSurrogate(value[length - 1])) length--;
+            var result = new StringBuilder(length);
+            for (int i = 0; i < length; i++) result.Append(char.IsControl(value[i]) ? ' ' : value[i]);
+            return result.ToString().Trim();
+        }
+
+        private static ChartDetails ReadPreview(Stream stream, string fullPath, string fallback)
+        {
+            using (var text = new StreamReader(stream, Utf8, detectEncodingFromByteOrderMarks: false))
+            using (var json = new JsonTextReader(text) { MaxDepth = 64, DateParseHandling = DateParseHandling.None })
+            {
+                if (!ReadContent(json) || json.TokenType != JsonToken.StartObject)
+                    throw new JsonReaderException();
+
+                string title = null, song = null, artist = null, author = null;
+                while (ReadProperty(json, out var name))
+                {
+                    if (name != "settings")
+                    {
+                        json.Skip();
+                        continue;
+                    }
+
+                    if (json.TokenType != JsonToken.StartObject)
+                        throw new JsonReaderException();
+
+                    while (ReadProperty(json, out var key))
+                    {
+                        if (json.TokenType != JsonToken.String)
+                        {
+                            json.Skip();
+                            continue;
+                        }
+
+                        var value = ((string)json.Value).Trim();
+                        if (value.Length == 0) continue;
+                        switch (key)
+                        {
+                            case "title": title = value; break;
+                            case "song": song = value; break;
+                            case "artist": artist = value; break;
+                            case "author": author = value; break;
+                        }
+                    }
+                }
+
+                if (ReadContent(json))
+                    throw new JsonReaderException();
+                return new ChartDetails(fullPath, PreviewText(title ?? song ?? fallback), PreviewText(artist ?? author));
+            }
         }
 
         private static bool ReadProperty(JsonTextReader reader, out string name)
