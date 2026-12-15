@@ -11,6 +11,7 @@ namespace AdofaiLANOnline
         private static readonly PropertyInfo Progress = AccessTools.Property(typeof(scrController), "percentComplete");
         private static readonly PropertyInfo Controller = AccessTools.Property(typeof(scrController), "instance");
         private static readonly FieldInfo ControllerField = AccessTools.Field(typeof(scrController), "instance");
+        private static readonly FieldInfo ProgressField = AccessTools.Field(typeof(scrController), "percentComplete");
         private static float _next;
 
         internal static void Reset() => _next = 0f;
@@ -23,8 +24,12 @@ namespace AdofaiLANOnline
             try
             {
                 var controller = (Controller?.GetValue(null) ?? ControllerField?.GetValue(null)) as UnityEngine.Object;
-                if (controller != null && Progress?.GetValue(controller) is float progress)
-                    RoomService.Instance.SendProgress(Mathf.Clamp01(progress));
+                if (controller == null) return;
+                object raw = Progress?.GetValue(controller) ?? ProgressField?.GetValue(controller);
+                if (raw != null) RoomService.Instance.SendProgress(Mathf.Clamp01(Convert.ToSingle(raw)));
+                else if (scrController.instance != null && ADOBase.lm?.listFloors != null)
+                    RoomService.Instance.SendProgress(Mathf.Clamp01((float)scrController.instance.currentSeqID /
+                        Mathf.Max(1, ADOBase.lm.listFloors.Count - 1)));
             }
             catch (Exception e) { Plugin.Log("进度上报失败: " + e.Message); }
         }

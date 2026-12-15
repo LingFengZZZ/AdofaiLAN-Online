@@ -61,7 +61,7 @@ namespace AdofaiLANOnline
             }
         }
 
-        internal static LanClient Join(IPAddress ip, int port, string name, string password, CancellationToken cancel)
+        internal static LanClient Join(IPAddress ip, int port, string name, string password, CancellationToken cancel, string move = null, string invitation = null)
         {
             var tcp = new TcpClient(ip.AddressFamily);
             try
@@ -75,6 +75,7 @@ namespace AdofaiLANOnline
                     var stream = Connect(tcp, ip, port, cancel);
                     var request = Wire.Make("join");
                     request["name"] = name;
+                    if (move != null) { request["move"] = move; request["invitation"] = invitation; }
                     Wire.Write(stream, Wire.Encode(request));
                     var msg = Wire.Read(stream, Wire.HandshakeTimeout);
                     string type = Wire.Text(msg, "t", 16);
@@ -82,7 +83,7 @@ namespace AdofaiLANOnline
                     {
                         if (password.Length == 0) throw new RoomException("此房间需要密码。");
                         var answer = Wire.Make("proof");
-                        answer["proof"] = Wire.Proof(password, Wire.HexField(msg, "nonce", 64));
+                        answer["proof"] = Wire.Proof(Wire.RoomKey(password), Wire.HexField(msg, "nonce", 64));
                         Wire.Write(stream, Wire.Encode(answer));
                         msg = Wire.Read(stream, Wire.HandshakeTimeout);
                         type = Wire.Text(msg, "t", 16);
@@ -179,6 +180,7 @@ namespace AdofaiLANOnline
             {
                 case "password": return new RoomException("房间密码错误。");
                 case "full": return new RoomException("房间人数已满。");
+                case "moving": return new RoomException("房主转让中，请稍后再试。");
                 case "started": return new RoomException("房间已开始游戏。");
                 default: return Wire.Bad();
             }
@@ -221,7 +223,8 @@ namespace AdofaiLANOnline
                 if (downloadStatus != null && downloadStatus != "pending" && downloadStatus != "downloading"
                     && downloadStatus != "installing" && downloadStatus != "ready" && downloadStatus != "failed") throw Wire.Bad();
                 if ((downloadStatus == "failed") != (downloadError != null)) throw Wire.Bad();
-                players[i] = new RoomPlayer(name, host, downloadProgress, downloadStatus, downloadError);
+                players[i] = new RoomPlayer(name, host, downloadProgress, downloadStatus, downloadError,
+                    Wire.Flag(player, "watch"), Wire.Flag(player, "done"), Wire.Flag(player, "playing"));
             }
             if (hosts != 1) throw Wire.Bad();
             return new RoomSnapshot(ip, port, Wire.Text(info, "name", 64), Wire.Text(info, "description", 256, true),

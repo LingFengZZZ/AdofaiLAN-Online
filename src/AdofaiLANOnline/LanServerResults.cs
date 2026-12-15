@@ -23,8 +23,8 @@ namespace AdofaiLANOnline
         private void RecordStartingRoster()
         {
             ResetResults();
-            _roundPlayers.Add(_hostName);
-            foreach (var member in _members.Values) _roundPlayers.Add(member.Name);
+            if (!_hostSpectator) _roundPlayers.Add(_hostName);
+            foreach (var member in _members.Values) if (!member.Spectator) _roundPlayers.Add(member.Name);
         }
 
         internal bool FinishHost(int round, RoundResult result)
@@ -52,6 +52,8 @@ namespace AdofaiLANOnline
         {
             if (_finished.ContainsKey(name)) return;
             _finished.Add(name, new RoundResult(name, result.Sample, result.XPerfect));
+            if (result.Sample != null) PublishAccuracy(null, name, result.Sample);
+            Publish();
             SettleIfFinished();
         }
 
@@ -81,7 +83,8 @@ namespace AdofaiLANOnline
                 Plugin.Log("结算消息超过帧上限，已保持未结算状态: " + e.Message);
                 return;
             }
-            foreach (var peer in _playing) peer.Queue(frame);
+            foreach (var member in _members.Values)
+                if (member.Spectator || _playing.Contains(member.Control)) member.Control.Queue(frame);
             Volatile.Write(ref _results, ranked);
         }
     }

@@ -12,7 +12,7 @@ namespace AdofaiLANOnline
         private const float PageWidth = 1440f;
         private const float PageHeight = 900f;
         private const float MotionDuration = UiMotion.Duration;
-        private enum Page { Main, Create, Add, Room, Settings }
+        private enum Page { Main, Create, Add, Room, Settings, Watch }
 
         private GameObject _root;
         private RectTransform _shell, _pageHost, _mainPage, _secondaryPage;
@@ -59,8 +59,11 @@ namespace AdofaiLANOnline
         private void OnDestroy()
         {
             ChartSelection.SetDropEnabled(false);
+            UnsubscribeWatchEvents();
             if (Instance == this) Instance = null;
             if (_root != null) Destroy(_root);
+            if (_eye != null) Destroy(_eye);
+            if (_eyeTexture != null) Destroy(_eyeTexture);
             if (_capsule != null) Destroy(_capsule);
             if (_capsuleTexture != null) Destroy(_capsuleTexture);
             if (_rounded != null) Destroy(_rounded);
@@ -87,6 +90,8 @@ namespace AdofaiLANOnline
                 // In a LAN chart the stock pause menu's Quit entry would reload scnLevelSelect
                 // outside the mod's transition, so keep Escape inert and use the room buttons.
                 if (ReadyGate.IsLanSceneActive) return;
+                if (_menuOpen) { ShowTransferMenu(false); return; }
+                if (_page == Page.Watch) return;
                 if (_page == Page.Settings) { Back(); return; }
                 LanPauseMenu.ShowOfficial();
                 return;
@@ -266,9 +271,8 @@ namespace AdofaiLANOnline
             Fill(_mainPage);
             Copy("ADOFAI LAN ONLINE", _mainPage, 42, 28, 380, 30, 15, Accent, TextAnchor.MiddleLeft, true);
             Copy("局域网联机控制台", _mainPage, 42, 56, 380, 22, 13, Muted);
-            _nicknameField = Field("Nickname", _mainPage, 470, 30, 300, 50, "点击设置昵称", _nickname, 24);
-            _nicknameField.onEndEdit.AddListener(value => { if (!string.IsNullOrWhiteSpace(value)) SaveNickname(); });
-            Click("保存昵称", _mainPage, 782, 30, 122, 50, SaveNickname);
+            _nicknameField = Field("Nickname", _mainPage, 470, 30, 434, 50, "昵称 · 编辑后自动保存", _nickname, 24);
+            _nicknameField.onEndEdit.AddListener(_ => SaveNickname());
             Click("创建房间", _mainPage, 1050, 30, 148, 50, () => OpenEditor(null), true);
             Click("添加房间", _mainPage, 1210, 30, 142, 50, () => Navigate(Page.Add));
 
@@ -307,6 +311,7 @@ namespace AdofaiLANOnline
             _createForm.AddComponent<CanvasGroup>();
             _addForm.AddComponent<CanvasGroup>();
             _roomView.AddComponent<CanvasGroup>();
+            _watchPage.AddComponent<CanvasGroup>();
         }
 
         private void BuildCreateForm()
@@ -376,7 +381,7 @@ namespace AdofaiLANOnline
             _roomView = new GameObject("RoomView", typeof(RectTransform));
             _roomView.transform.SetParent(_secondaryPage, false);
             Fill(_roomView.GetComponent<RectTransform>(), 42, 128, 42, 64);
-            Click("退出房间", _roomView.transform, 1116, 0, 180, 46, LeaveRoom);
+            _watchButton = Click("观战模式：关闭", _roomView.transform, 888, 0, 210, 46, ToggleSpectator);
             Surface("DescriptionCard", _roomView.transform, CardColor, 0, 62, 440, 178);
             Surface("ChartCard", _roomView.transform, CardColor, 0, 256, 440, 148);
             Surface("JudgmentCard", _roomView.transform, CardColor, 0, 420, 440, 198);
@@ -385,7 +390,7 @@ namespace AdofaiLANOnline
             _roomMeta = Copy("", _roomView.transform, 26, 112, 394, 112, 18, Ink, TextAnchor.UpperLeft);
             Copy("当前谱面", _roomView.transform, 26, 274, 400, 28, 14, Accent, TextAnchor.MiddleLeft, true);
             _chartMeta = Copy("", _roomView.transform, 26, 306, 394, 78, 17, Ink, TextAnchor.UpperLeft);
-            _settingsButton = Click("高级设置", _roomView.transform, 922, 0, 180, 46, OpenRoomSettings);
+            _settingsButton = Click("高级设置", _roomView.transform, 1116, 0, 180, 46, OpenRoomSettings);
             Copy("判定与模式", _roomView.transform, 26, 438, 400, 28, 14, Accent, TextAnchor.MiddleLeft, true);
             _judgmentMeta = Copy("", _roomView.transform, 26, 470, 394, 32, 15, Muted);
             _judgmentButtons["wide"] = Click("宽判", _roomView.transform, 26, 516, 112, 44, () => SetJudgment("wide"));
@@ -397,6 +402,8 @@ namespace AdofaiLANOnline
             _playerScroll = Scroller("PlayerList", _roomView.GetComponent<RectTransform>(), 492, 132, 776, 414);
             _playerContent = _playerScroll.content;
             _startButton = Click("载入谱面", _roomView.transform, 984, 560, 312, 46, StartGame, true);
+            BuildWatchPage();
+            BuildRoomTools();
             _passwordDialog = BuildPasswordDialog();
         }
 
@@ -417,6 +424,7 @@ namespace AdofaiLANOnline
             _createIsPublic = !_hasExistingPassword;
             RefreshCreatePublicButton();
             _modeGroup.SetActive(editing);
+            ResetTransferMenu(editing);
             SelectMode(room?.SyncMode ?? true);
             _reselectChart = false;
             _chartPath.text = editing ? service.LocalChartPath : "";

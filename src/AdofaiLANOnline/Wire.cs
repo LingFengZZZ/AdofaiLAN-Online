@@ -9,7 +9,7 @@ using Newtonsoft.Json.Linq;
 
 namespace AdofaiLANOnline
 {
-    // AL27 (0.4.0): in-room chart changes + unsigned 16-bit big-endian JSON byte count.
+    // AL28 (0.5.0): spectators and host transfer + unsigned 16-bit big-endian JSON byte count.
     internal static partial class Wire
     {
         internal const int FrameTimeout = 10000;
@@ -17,7 +17,7 @@ namespace AdofaiLANOnline
         internal const int TransferTimeout = 180000;
         internal const int ChunkSize = 48 * 1024;
         private const int MaxPayload = 16384;
-        private static readonly byte[] Magic = { 0x41, 0x4c, 0x32, 0x37 };
+        private static readonly byte[] Magic = { 0x41, 0x4c, 0x32, 0x38 };
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
         internal static JObject Make(string type) => new JObject { ["t"] = type };
@@ -201,6 +201,12 @@ namespace AdofaiLANOnline
             foreach (char c in value)
                 if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) throw Bad();
             return value;
+        }
+
+        internal static string RoomKey(string password)
+        {
+            if (string.IsNullOrEmpty(password)) return "";
+            using (var hash = SHA256.Create()) return Hex(hash.ComputeHash(Utf8.GetBytes("AL28 room " + password)));
         }
 
         internal static string Proof(string password, string nonce)

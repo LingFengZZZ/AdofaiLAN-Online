@@ -29,7 +29,7 @@ namespace AdofaiLANOnline
         private bool _startPending, _readySent;
 
         public RoomService() { SavedRooms = _saved.AsReadOnly(); }
-        public bool Busy => _pending != null || _startPending || (_cleanup != null && !_cleanup.IsCompleted);
+        public bool Busy => Transferring || _pending != null || _startPending || (_cleanup != null && !_cleanup.IsCompleted);
         public string Error { get; private set; } = "";
         public string Nickname { get; set; } = "玩家";
         public string LocalPlayerName => _client != null ? _client.AssignedName : HostName(CurrentRoom) ?? Nickname;
@@ -160,6 +160,7 @@ namespace AdofaiLANOnline
 
         private void Disconnect()
         {
+            CancelMigration();
             var server = _server;
             var client = _client;
             _server = null;
@@ -178,7 +179,7 @@ namespace AdofaiLANOnline
         {
             if (_server == null) { Error = "仅房主能设置判定。"; return; }
             if (!Wire.ValidJudgment(judgment)) { Error = "判定设置无效。"; return; }
-            if (_startPending) return;
+            if (Busy) return;
             Error = "";
             _server.SetJudgment(judgment);
             CurrentRoom = _server.Snapshot;
@@ -229,6 +230,7 @@ namespace AdofaiLANOnline
         public void ReturnToRoom()
         {
             if (!InRound || CurrentRoom == null) return;
+            if (IsSpectator) { FinishWatching(); return; }
             Error = "";
             if (_server != null)
             {
@@ -266,7 +268,7 @@ namespace AdofaiLANOnline
 
         public bool MarkReady()
         {
-            if (!AwaitingReady || _readySent) return false;
+            if (IsSpectator || !AwaitingReady || _readySent) return false;
             if (_server != null)
             {
                 _readySent = true;
@@ -283,7 +285,7 @@ namespace AdofaiLANOnline
 
         public void SendProgress(float progress)
         {
-            if (!Wire.ValidProgress(progress) || _lastRelease == 0 || AwaitingReady) return;
+            if (IsSpectator || !Wire.ValidProgress(progress) || _lastRelease == 0 || AwaitingReady) return;
             if (_server != null) { _server.SendProgress(progress); return; }
             if (_client == null || _lastStart != _round) return;
             var message = Wire.Make("progress");
@@ -294,7 +296,7 @@ namespace AdofaiLANOnline
 
         public void SendAccuracy(AccuracySnapshot sample)
         {
-            if (!Wire.ValidAccuracy(sample) || _lastRelease == 0 || AwaitingReady) return;
+            if (IsSpectator || !Wire.ValidAccuracy(sample) || _lastRelease == 0 || AwaitingReady) return;
             if (_server != null) { _server.SendAccuracy(sample); return; }
             if (_client == null || _lastStart != _round) return;
             var message = Wire.AccuracyMessage(_client.AssignedName, _round, sample);
@@ -306,15 +308,19 @@ namespace AdofaiLANOnline
             if (_cleanup?.IsCompleted == true) _cleanup = null;
             FinishOperation();
             FinishDownload();
+            PumpMigration();
             if (_server != null)
             {
                 if (_server.Stopped) { Disconnect(); Error = "房间监听已关闭。"; return; }
                 CurrentRoom = _server.Snapshot;
+                if (Watching && !CurrentRoom.RoundOccupied && _server.Results == null) FinishWatching();
+                if (Watching && AwaitingReady && !CurrentRoom.AwaitingReady) ReleaseRound(_round);
                 for (int i = 0; i < 32 && _server != null && _server.TryProgress(out var msg); i++)
                 {
                     string type = Wire.Text(msg, "t", 16);
                     if (type == "progress") AcceptProgress(msg, _lastRelease);
                     else if (type == "accuracy") AcceptAccuracy(msg, _lastRelease);
+                    else if (type == "moveRoom" || type == "moveFail") HandleHostMigration(msg);
                     else throw Wire.Bad();
                 }
                 if (_startPending && _server != null)
@@ -345,6 +351,9 @@ namespace AdofaiLANOnline
             var room = CurrentRoom;
             switch (Wire.Text(message, "t", 16))
             {
+                case "prepareHost": case "moveRoom": case "abortMove": case "commitMove":
+                    HandleMigration(message);
+                    break;
                 case "chartChanged":
                     var next = LanClient.Parse(message, room.Ip, room.Port, out int sequence);
                     if (sequence != _round || next.RoundOccupied || room.RoundOccupied || InRound || _download != null)
@@ -358,6 +367,7 @@ namespace AdofaiLANOnline
                 case "room":
                     var state = LanClient.Parse(message, room.Ip, room.Port, out int round);
                     if (state.ChartHash != room.ChartHash || round < _round) throw Wire.Bad();
+                    if (Watching && (!state.RoundOccupied || round != _round) && Results == null) FinishWatching();
                     _round = round;
                     CurrentRoom = state;
                     Save(state);
@@ -383,7 +393,8 @@ namespace AdofaiLANOnline
                 case "release":
                     int release = Wire.Number(message, "round", 1, int.MaxValue);
                     if (release == _withdrawnRound) return;
-                    if (release != _round || release != _lastStart || !AwaitingReady || !_readySent || room.AwaitingReady) throw Wire.Bad();
+                    if (release != _round || release != _lastStart || !AwaitingReady ||
+                        (!_readySent && !IsSpectator) || room.AwaitingReady) throw Wire.Bad();
                     ReleaseRound(release);
                     break;
                 case "results": AcceptResults(message); break;
@@ -400,6 +411,7 @@ namespace AdofaiLANOnline
             _readySent = false;
             ResetLocalResults();
             Error = "";
+            if (IsSpectator) { WatchStarted?.Invoke(); return; }
             GameStarted?.Invoke(LocalChartPath, judgment);
         }
 

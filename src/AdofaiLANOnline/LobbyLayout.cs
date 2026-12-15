@@ -85,6 +85,7 @@ namespace AdofaiLANOnline
         private void Navigate(Page next)
         {
             if (_animating || next == _page || _transitioning) return;
+            if (_menuOpen) ShowTransferMenu(false);
             _targetPage = next;
             _motionStart = Time.unscaledTime;
             _animating = true;
@@ -115,6 +116,7 @@ namespace AdofaiLANOnline
         {
             if (page == Page.Create || page == Page.Settings) return _createForm;
             if (page == Page.Add) return _addForm;
+            if (page == Page.Watch) return _watchPage;
             return _roomView;
         }
 
@@ -123,8 +125,10 @@ namespace AdofaiLANOnline
             _createForm.SetActive(page == Page.Create || page == Page.Settings);
             _addForm.SetActive(page == Page.Add);
             _roomView.SetActive(page == Page.Room);
+            _watchPage.SetActive(page == Page.Watch);
+            _backButton.gameObject.SetActive(page != Page.Watch);
             Display(_backButton.GetComponentInChildren<Text>(true), page == Page.Settings ? "‹  返回房间" : "‹  返回大厅");
-            Display(_formHint, page == Page.Settings ? "高级设置" : page == Page.Create ? "创建房间" : page == Page.Add ? "添加房间" : "房间详情");
+            Display(_formHint, page == Page.Watch ? "实时观战" : page == Page.Settings ? "高级设置" : page == Page.Create ? "创建房间" : page == Page.Add ? "添加房间" : "房间详情");
         }
 
         private void SetPageImmediate(Page page)
@@ -136,6 +140,7 @@ namespace AdofaiLANOnline
             ResetFormMotion(_createForm);
             ResetFormMotion(_addForm);
             ResetFormMotion(_roomView);
+            ResetFormMotion(_watchPage);
             _mainPage.gameObject.SetActive(page == Page.Main);
             _secondaryPage.gameObject.SetActive(page != Page.Main);
             if (page != Page.Main) PrepareSecondary(page);
@@ -210,12 +215,12 @@ namespace AdofaiLANOnline
         private void SaveNickname()
         {
             string nickname = _nicknameField.text.Trim();
-            if (nickname.Length == 0) { SetStatus("请输入昵称。", true); return; }
-            if (!ModSettings.SaveNickname(nickname, out var error)) { SetStatus(error, true); return; }
+            if (nickname.Length == 0 || nickname == _nickname) { _nicknameField.text = _nickname; return; }
+            if (!ModSettings.SaveNickname(nickname, out var error)) { _nicknameField.text = _nickname; SetStatus(error, true); return; }
             _nickname = nickname;
             _nicknameField.text = nickname;
             if (RoomService.Instance != null) RoomService.Instance.Nickname = nickname;
-            SetStatus("昵称已保存。");
+            SetStatus("");
         }
 
         private void BrowseChart()
@@ -398,16 +403,20 @@ namespace AdofaiLANOnline
                     Navigate(Page.Room);
                 }
             }
-            if (!_animating && !_transitioning)
+            RefreshRoomTools(service, room);
+            if (!_animating && !_transitioning && !_resultsVisible)
             {
-                if (room != null && _page == Page.Main) { ClosePassword(); Navigate(Page.Room); }
+                if (service.Watching && _page != Page.Watch) Navigate(Page.Watch);
+                else if (!service.Watching && _page == Page.Watch) Navigate(room == null ? Page.Main : Page.Room);
+                else if (room != null && _page == Page.Main) { ClosePassword(); Navigate(Page.Room); }
                 else if (room == null && (_page == Page.Room || _page == Page.Settings)) Navigate(Page.Main);
                 else if (_page == Page.Settings && room?.IsHost != true) Navigate(Page.Room);
             }
             if (_page == Page.Main || _targetPage == Page.Main) RefreshSavedRooms(service);
             if (room != null && (_page == Page.Room || _targetPage == Page.Room)) RefreshPlayers(room, service.Busy);
+            if (room != null && (_page == Page.Watch || _targetPage == Page.Watch)) RefreshWatchPage(service, room);
             _createForm.GetComponent<CanvasGroup>().interactable = !service.Busy;
-            string status = service.Busy ? (_operation == Operation.UpdateRoom ? "正在打包新谱面…" : "正在处理…") : _localStatus;
+            string status = service.Transferring ? "正在转让房主，请保持连接…" : service.Busy ? (_operation == Operation.UpdateRoom ? "正在打包新谱面…" : "正在处理…") : _localStatus;
             Display(_statusText, status);
             Display(_secondaryStatus, status);
             Display(_passwordStatus, status);
@@ -468,17 +477,23 @@ namespace AdofaiLANOnline
             }
             _startButton.gameObject.SetActive(room.IsHost);
             if (_settingsButton != null) _settingsButton.gameObject.SetActive(room.IsHost);
-            _settingsButton.interactable = !busy;
+            _settingsButton.interactable = !busy && !room.RoundOccupied;
+            bool watching = RoomService.Instance.IsSpectator;
+            _watchButton.interactable = !busy && !room.RoundOccupied;
+            _watchButton.targetGraphic.color = watching ? ActionColor : ControlColor;
+            Display(_watchButton.GetComponentInChildren<Text>(true), watching ? "观战模式：开启" : "观战模式：关闭");
             var players = room.Players;
+            bool hasPlayers = false;
             bool downloading = false;
             bool downloadFailed = false;
             foreach (var player in players)
             {
+                hasPlayers |= !player.Spectator;
                 downloading |= player.DownloadProgress is float progress && progress < 1f;
                 downloadFailed |= player.DownloadStatus == "failed";
             }
-            _startButton.interactable = !busy && !downloadFailed && !downloading && !room.RoundOccupied;
-            Display(_startButton.GetComponentInChildren<Text>(true), downloadFailed ? "有玩家安装失败" : downloading ? "等待下载/安装完成" :
+            _startButton.interactable = hasPlayers && !busy && !downloadFailed && !downloading && !room.RoundOccupied;
+            Display(_startButton.GetComponentInChildren<Text>(true), !hasPlayers ? "至少需要一名参赛玩家" : downloadFailed ? "有玩家安装失败" : downloading ? "等待下载/安装完成" :
                 room.RoundOccupied ? "等待所有玩家返回房间" : "载入谱面");
             Display(_playersMeta, players.Count + " / " + room.MaxPlayers);
             var key = new StringBuilder();
@@ -486,7 +501,7 @@ namespace AdofaiLANOnline
             foreach (var player in players)
             {
                 KeyPart(key, player.Name);
-                key.Append(player.IsHost ? 'H' : 'P');
+                key.Append(player.IsHost ? 'H' : 'P').Append(player.Spectator ? 'S' : '-');
             }
             string listKey = key.ToString();
             if (_playerListKey == listKey)
@@ -502,7 +517,8 @@ namespace AdofaiLANOnline
             {
                 var row = Surface("Player", _playerContent, ControlColor, 0, y, 776, 58);
                 var nickname = Copy(Preview(player.Name, 40), row.transform, 18, 0, 535, 58, 17, Ink);
-                Copy(player.IsHost ? "房主" : "玩家", row.transform, 584, 0, 174, 58, 14, player.IsHost ? Accent : Muted, TextAnchor.MiddleRight);
+                if (player.Spectator) AddEye(nickname);
+                Copy(player.IsHost ? "房主" : player.Spectator ? "观战" : "玩家", row.transform, 620, 0, 138, 58, 14, player.IsHost ? Accent : Muted, TextAnchor.MiddleRight);
                 var meter = Node("ChartDownload", row.transform);
                 Place(meter, 18, 31, 580, 21);
                 var track = MeterPart("Track", meter, 6, FieldColor);
@@ -551,7 +567,7 @@ namespace AdofaiLANOnline
                 meter.Shown = Mathf.Lerp(meter.StartValue, meter.TargetValue, blend);
                 bool visible = target < 1f;
                 if (meter.Root.activeSelf != visible) meter.Root.SetActive(visible);
-                meter.Name.rectTransform.sizeDelta = new Vector2(595f, visible ? 32f : 58f);
+                meter.Name.rectTransform.sizeDelta = new Vector2(535f, visible ? 32f : 58f);
                 if (!visible) continue;
                 meter.Fill.gameObject.SetActive(meter.Shown > 0f);
                 meter.Fill.sizeDelta = new Vector2(Mathf.Max(MeterHeight, MeterWidth * meter.Shown), MeterHeight);

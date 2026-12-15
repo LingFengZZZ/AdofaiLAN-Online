@@ -36,6 +36,7 @@ namespace AdofaiLANOnline
         {
             LobbyPortal.Tick();
             _rooms.Pump();
+            if (_showingResults && _rooms.Results == null && !_rooms.InRound) ReturnResultsOverlayToRoom();
             if ((_waitingForResults || _showingResults) && _rooms.CurrentRoom == null)
             {
                 // The room vanished under the result/waiting page: leave the chart and reopen the lobby.
@@ -64,7 +65,7 @@ namespace AdofaiLANOnline
             if (_gate == null || _leavingChart || _returnAfterLoad || room == null || !IsPlayingChart()) return;
             _leaderboard.SetRoster(room.Players);
             _leaderboard.Tick();
-            if (_gate.Started) PublishAccuracy();
+            if (_gate.Started) { ProgressSync.Tick(); PublishAccuracy(); }
         }
 
         private void OnDestroy()
@@ -124,6 +125,7 @@ namespace AdofaiLANOnline
                 return;
             }
             _enteringChart = true;
+            ProgressSync.Reset();
             _gate = ReadyGate.Arm();
             if (!ChartSync.Load(localPath, judgment))
             {

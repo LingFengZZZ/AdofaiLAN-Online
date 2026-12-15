@@ -106,7 +106,7 @@ namespace AdofaiLANOnline
         private void SortRows()
         {
             _ranked.Clear();
-            foreach (var player in _players) _ranked.Add(player.Name);
+            foreach (var player in _players) if (!player.Spectator) _ranked.Add(player.Name);
             _ranked.Sort((left, right) =>
             {
                 double a = _samples.TryGetValue(left, out var l) ? l.XAccuracy : -1d;

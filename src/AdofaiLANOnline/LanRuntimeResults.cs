@@ -127,6 +127,7 @@ namespace AdofaiLANOnline
 
         private void OpenRoundResults(IReadOnlyList<RoundResult> results)
         {
+            if (_rooms.Watching) _lobbyReady = true;
             // Keep the settlement even if it lands while the countdown or the chart exit is running.
             _pendingResults = results;
             if (!_lobbyReady) return;

@@ -12,6 +12,7 @@ namespace AdofaiLANOnline
             ChartPackage retired = null;
             lock (_gate)
             {
+                if (Transferring) throw new RoomException("房主转让中，请稍后再试。");
                 if (_stopped) throw new RoomException("房间已关闭。");
                 if (capacity < 2 || capacity > MaxCapacity || capacity < _members.Count + 1)
                     throw new RoomException("人数上限不能小于当前房间人数。");
@@ -46,7 +47,7 @@ namespace AdofaiLANOnline
                 var frame = Wire.Encode(state);
                 _name = name;
                 _description = description;
-                if (password != null) _password = password;
+                if (password != null) _password = Wire.RoomKey(password);
                 _capacity = capacity;
                 _syncMode = syncMode;
                 if (package != null)

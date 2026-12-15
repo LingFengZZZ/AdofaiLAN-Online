@@ -2,17 +2,17 @@
 
 > 交接对象：下一位接手开发/验收的人。
 > 本文把「代码存在」「构建通过」「实机跑过」「双端联机验证过」四种状态分开写，不把没做过的事说成通过。
-> 2026-12-13 更新。第 5、6、10 节保留旧版验收记录，本版验证见第 12 节。
+> 2026-12-15 更新。第 5、6、10、11、12 节保留旧版验收记录，本版验证见第 13 节。
 
 ## 1. 结论速览
 
 | 项 | 值 |
 |---|---|
-| 版本 | **0.4.1**（`src/AdofaiLANOnline/Info.json`） |
-| 协议魔数 | `AL27`（16 位大端长度前缀 + JSON，单帧上限 16384 字节） |
-| 发行包 | `dist/AdofaiLANOnline-0.4.1.zip`（本轮构建更新） |
+| 版本 | **0.5.0**（`src/AdofaiLANOnline/Info.json`） |
+| 协议魔数 | `AL28`（16 位大端长度前缀 + JSON，单帧上限 16384 字节） |
+| 发行包 | `dist/AdofaiLANOnline-0.5.0.zip`（本轮构建更新） |
 | 历史安装位置（本轮未安装） | `E:\Steam\Steam\steamapps\common\A Dance of Fire and Ice\Mods\AdofaiLANOnline` |
-| 当前 DLL SHA-256 | `B7886D8B3F2D16FF227924BDF4DC77F7DDAB029414E77131ABA8A8FC486C548C` |
+| 当前 DLL SHA-256 | `7F2C01E16E4204BA54C1894880CD99F8209A1A37D09B4C29963CC79EE5698EE5` |
 | 构建 | `dotnet build -t:Rebuild` + PowerShell 打包，0 警告、0 错误 |
 | 工作区 | `G:\SystemFiles\Desktop1\AdofaiLAN Online` |
 
@@ -23,7 +23,7 @@
 - 游戏：`E:\Steam\Steam\steamapps\common\A Dance of Fire and Ice`（Unity 2021 / Mono）
 - 目标框架：`net48`；依赖 `src/libs/0Harmony.dll`、`src/libs/UnityModManager.dll`（见 `src/libs/README.md`）
 - 构建：`bash ./build.sh`（打包）/ `bash ./build.sh install`（打包 + 覆盖安装 + 清 `*.cache`）
-- 版本号唯一真源是 `Info.json`；`build.sh` 从它读版本决定 zip 名，**改版本只改这里**。当前源码为 0.4.1。
+- 版本号唯一真源是 `Info.json`；`build.sh` 从它读版本决定 zip 名，**改版本只改这里**。当前源码为 0.5.0。
 - 每次改动后构建到 dist 并核对 ZIP。仅在用户要求时安装。
 
 ## 3. 代码地图
@@ -169,3 +169,11 @@
 - 壁纸读取保留 RGB。深色框架、卡片、输入框和按钮背景的 alpha 分别为 0.38、0.50、0.56、0.66。排行榜和 UMM 控件共用配色。未修改游戏原版 UI。
 - 构建 0 警告、0 错误。ZIP SHA-256 为 A16C2BC567DE2B0E26D18B87D471734C429128CB6DB3A6FCAB56F189799A5476，三个条目均与构建目录逐文件核对。
 - 本机回环使用房间和传输源码，替代日志及下载目录配置。非 UTF-8、缺 settings、截断 JSON、缺音频、含媒体引用五种测试谱均逐字节一致，媒体测试文件与作者信息也已核对。未安装到游戏，尚未验证实机显示、实际游玩或双机联机。
+
+## 13. 0.5.0 / AL28（2026-12-15）
+
+- 新增房主转让：高级设置新增成员下拉菜单和转让按钮；协议增加 prepareHost、hostListening、moveRoom、moveReady、abortMove 握手，新房主接管监听，其他成员自动重连。保留房间信息、密码、谱面、判断和对局模式；原房主退出不会解散房间。
+- 新增观战模式：房间页顶部开关，观战成员昵称旁显示程序绘制的眼睛图标；对局中进入实时数据观战页，显示玩家状态、进度、准确率和最终结算；观战成员不参与准备、进度/准确率、完赛门槛和排名。
+- 房间页删除右侧重复「退出房间」，保留左侧「返回大厅」；高级设置移到原位置；大厅昵称自动保存，删除保存按钮。
+- 构建 0 警告、0 错误。ZIP 为 `dist/AdofaiLANOnline-0.5.0.zip`，DLL SHA-256 为 `7F2C01E16E4204BA54C1894880CD99F8209A1A37D09B4C29963CC79EE5698EE5`，ZIP SHA-256 为 `0F40BA4E9FD3546EF028C36E90397008709CD49F8F6BA75E79ACF4DF8875F7B2`。
+- 本机回环验证了转让后原房主退出仍可加入新成员、密码房转让后密码仍有效、房主观战、观战者不计入结算，以及 3 客户端转移和开局流程。尚未实机验证 GUI 排版、下拉菜单、眼睛图标和真实双机联机。
