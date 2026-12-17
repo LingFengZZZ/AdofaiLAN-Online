@@ -195,12 +195,9 @@ namespace AdofaiLANOnline
         private void LayoutShell(float secondary)
         {
             if (_layout == null) return;
-            var root = (RectTransform)_root.transform;
-            var available = root.rect.size;
-            float scale = Mathf.Max(0.01f, Mathf.Min(1.12f, Mathf.Min(available.x / 1500f, available.y / 960f)));
-            _layout.localScale = new Vector3(scale, scale, 1f);
-            _shell.sizeDelta = new Vector2(Mathf.Lerp(1440f, 1480f, secondary), Mathf.Lerp(900f, 928f, secondary));
-            _shell.anchoredPosition = new Vector2(Mathf.Lerp(-8f, 8f, secondary), 0f);
+            _layout.localScale = Vector3.one;
+            _shell.sizeDelta = new Vector2(PageWidth, PageHeight);
+            _shell.anchoredPosition = Vector2.zero;
         }
 
         private void Back()

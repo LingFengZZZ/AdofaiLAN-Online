@@ -12,6 +12,7 @@ namespace AdofaiLANOnline
         private const float CardCorner = 18f;
         private const float ControlCorner = 10f;
         private const float MeterHeight = 8f, MeterWidth = 445f;
+        private const int TextureDensity = 4;
         private static Color Gray(float value, float alpha = 1f) => new Color(value, value, value, alpha);
         internal static readonly Color Ink = new Color(.94f, .96f, 1f);
         internal static readonly Color Muted = new Color(.62f, .70f, .82f);
@@ -38,27 +39,34 @@ namespace AdofaiLANOnline
         {
             if (_roundedTexture != null && _roundedSmall != null && _font != null) return;
             _font = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "Arial" }, 24);
-            _rounded = BuildRounded(CardCorner, out _roundedTexture);
-            _roundedSmall = BuildRounded(ControlCorner, out _roundedSmallTexture);
-            _capsule = BuildRounded(MeterHeight / 2f, out _capsuleTexture, (int)MeterHeight + 2);
+            _rounded = BuildRounded(CardCorner, 256, out _roundedTexture);
+            _roundedSmall = BuildRounded(ControlCorner, 192, out _roundedSmallTexture);
+            _capsule = BuildRounded(MeterHeight / 2f, 64, out _capsuleTexture);
         }
 
-        private static Sprite BuildRounded(float radius, out Texture2D texture, int size = 64)
+        private static Sprite BuildRounded(float radius, int size, out Texture2D texture)
         {
+            int radiusPixels = Mathf.RoundToInt(radius * TextureDensity);
             var pixels = new Color32[size * size];
             for (int y = 0; y < size; y++)
             for (int x = 0; x < size; x++)
             {
-                float dx = Mathf.Max(0, radius - Mathf.Min(x + 0.5f, size - x - 0.5f));
-                float dy = Mathf.Max(0, radius - Mathf.Min(y + 0.5f, size - y - 0.5f));
-                float coverage = Mathf.Clamp01(radius + 0.5f - Mathf.Sqrt(dx * dx + dy * dy));
+                float dx = Mathf.Max(0, radiusPixels - Mathf.Min(x + 0.5f, size - x - 0.5f));
+                float dy = Mathf.Max(0, radiusPixels - Mathf.Min(y + 0.5f, size - y - 0.5f));
+                float coverage = Mathf.Clamp01(radiusPixels + 0.5f - Mathf.Sqrt(dx * dx + dy * dy));
                 pixels[y * size + x] = new Color32(255, 255, 255, (byte)(coverage * 255));
             }
-            texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
+            texture = new Texture2D(size, size, TextureFormat.RGBA32, true)
+            {
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Trilinear,
+                mipMapBias = 0f
+            };
             texture.SetPixels32(pixels);
-            texture.Apply();
-            return Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0,
-                SpriteMeshType.FullRect, new Vector4(radius, radius, radius, radius));
+            texture.Apply(true, true);
+            return Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f),
+                100f * TextureDensity, 0, SpriteMeshType.FullRect,
+                new Vector4(radiusPixels, radiusPixels, radiusPixels, radiusPixels));
         }
 
         private static RectTransform Node(string name, Transform parent)
@@ -92,9 +100,6 @@ namespace AdofaiLANOnline
             image.type = Image.Type.Sliced;
             image.color = color;
             image.raycastTarget = false;
-            var outline = image.gameObject.AddComponent<Outline>();
-            outline.effectColor = new Color(.53f, .80f, 1f, .035f);
-            outline.effectDistance = new Vector2(1f, -1f);
             return image;
         }
 

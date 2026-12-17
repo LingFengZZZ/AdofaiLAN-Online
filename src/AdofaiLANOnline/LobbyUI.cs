@@ -213,8 +213,7 @@ namespace AdofaiLANOnline
             var scaler = _root.GetComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(PageWidth, PageHeight);
-            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
-            scaler.matchWidthOrHeight = 0.5f;
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
             _lobbyInput = _root.GetComponent<CanvasGroup>();
             _lobbyInput.blocksRaycasts = true;
             _lobbyInput.interactable = true;

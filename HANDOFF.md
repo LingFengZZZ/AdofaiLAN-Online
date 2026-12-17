@@ -2,17 +2,17 @@
 
 > 交接对象：下一位接手开发/验收的人。
 > 本文把「代码存在」「构建通过」「实机跑过」「双端联机验证过」四种状态分开写，不把没做过的事说成通过。
-> 2026-12-15 更新。第 5、6、10、11、12 节保留旧版验收记录，本版验证见第 13 节。
+> 2026-12-17 更新。第 5、6、10、11、12、13 节保留旧版验收记录，本版验证见第 14 节。
 
 ## 1. 结论速览
 
 | 项 | 值 |
 |---|---|
-| 版本 | **0.5.0**（`src/AdofaiLANOnline/Info.json`） |
+| 版本 | **0.5.1**（`src/AdofaiLANOnline/Info.json`） |
 | 协议魔数 | `AL28`（16 位大端长度前缀 + JSON，单帧上限 16384 字节） |
-| 发行包 | `dist/AdofaiLANOnline-0.5.0.zip`（本轮构建更新） |
+| 发行包 | `dist/AdofaiLANOnline-0.5.1.zip`（本轮构建更新） |
 | 历史安装位置（本轮未安装） | `E:\Steam\Steam\steamapps\common\A Dance of Fire and Ice\Mods\AdofaiLANOnline` |
-| 当前 DLL SHA-256 | `7F2C01E16E4204BA54C1894880CD99F8209A1A37D09B4C29963CC79EE5698EE5` |
+| 当前 DLL SHA-256 | `E99268F9FF31D9E1B383EDBD0D1B6D9933912AD96DDDFC8E1DC89CC1484D2CF9` |
 | 构建 | `dotnet build -t:Rebuild` + PowerShell 打包，0 警告、0 错误 |
 | 工作区 | `G:\SystemFiles\Desktop1\AdofaiLAN Online` |
 
@@ -23,7 +23,7 @@
 - 游戏：`E:\Steam\Steam\steamapps\common\A Dance of Fire and Ice`（Unity 2021 / Mono）
 - 目标框架：`net48`；依赖 `src/libs/0Harmony.dll`、`src/libs/UnityModManager.dll`（见 `src/libs/README.md`）
 - 构建：`bash ./build.sh`（打包）/ `bash ./build.sh install`（打包 + 覆盖安装 + 清 `*.cache`）
-- 版本号唯一真源是 `Info.json`；`build.sh` 从它读版本决定 zip 名，**改版本只改这里**。当前源码为 0.5.0。
+- 版本号唯一真源是 `Info.json`；`build.sh` 从它读版本决定 zip 名，**改版本只改这里**。当前源码为 0.5.1。
 - 每次改动后构建到 dist 并核对 ZIP。仅在用户要求时安装。
 
 ## 3. 代码地图
@@ -177,3 +177,12 @@
 - 房间页删除右侧重复「退出房间」，保留左侧「返回大厅」；高级设置移到原位置；大厅昵称自动保存，删除保存按钮。
 - 构建 0 警告、0 错误。ZIP 为 `dist/AdofaiLANOnline-0.5.0.zip`，DLL SHA-256 为 `7F2C01E16E4204BA54C1894880CD99F8209A1A37D09B4C29963CC79EE5698EE5`，ZIP SHA-256 为 `0F40BA4E9FD3546EF028C36E90397008709CD49F8F6BA75E79ACF4DF8875F7B2`。
 - 本机回环验证了转让后原房主退出仍可加入新成员、密码房转让后密码仍有效、房主观战、观战者不计入结算，以及 3 客户端转移和开局流程。尚未实机验证 GUI 排版、下拉菜单、眼睛图标和真实双机联机。
+
+## 14. 0.5.1 UI 边缘与进度条清晰度（2026-12-17）
+
+- `LobbyWidgets.BuildRounded` 改为 4 倍分辨率生成、mipmap + 三线性过滤；卡片/控件/胶囊分别使用 256/192/64 纹理，保持原圆角半径和 UI 尺寸。
+- 移除 `Outline` 组件，避免缩放时重复顶点描边造成重影或发虚；进度条使用独立高分辨率胶囊贴图，两端保持圆弧。
+- `CanvasScaler` 改为 `ScreenMatchMode.Expand`，`LayoutShell` 不再对 `_layout` 做第二次非整数缩放，主外壳固定为 1440×900。
+- `ModSettings.BuildRounded` 同步使用 4×4 超采样生成 IMGUI 圆角贴图。
+- 构建 0 警告、0 错误。发行包 `dist/AdofaiLANOnline-0.5.1.zip`，DLL SHA-256 为 `E99268F9FF31D9E1B383EDBD0D1B6D9933912AD96DDDFC8E1DC89CC1484D2CF9`，ZIP SHA-256 为 `8660E608F4BA04E0FE9A136E295A6C9032773A40895C5BC307BC2E87C049E8BB`。
+- 本轮仅做源码构建和包校验；尚未完成 1366×768 / 1920×1080 / 2560×1440 与 Windows 缩放 125%/150% 的实机截图验收。

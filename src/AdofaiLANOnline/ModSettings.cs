@@ -155,12 +155,24 @@ namespace AdofaiLANOnline
             for (int y = 0; y < size; y++)
             for (int x = 0; x < size; x++)
             {
-                float dx = Mathf.Max(0f, radius - Mathf.Min(x + 0.5f, size - x - 0.5f));
-                float dy = Mathf.Max(0f, radius - Mathf.Min(y + 0.5f, size - y - 0.5f));
-                float coverage = Mathf.Clamp01(radius + 0.5f - Mathf.Sqrt(dx * dx + dy * dy));
+                float coverage = 0f;
+                for (int sy = 0; sy < 4; sy++)
+                for (int sx = 0; sx < 4; sx++)
+                {
+                    float px = x + (sx + 0.5f) / 4f;
+                    float py = y + (sy + 0.5f) / 4f;
+                    float dx = Mathf.Max(0f, radius - Mathf.Min(px, size - px));
+                    float dy = Mathf.Max(0f, radius - Mathf.Min(py, size - py));
+                    coverage += Mathf.Clamp01(radius + 0.5f - Mathf.Sqrt(dx * dx + dy * dy));
+                }
+                coverage /= 16f;
                 pixels[y * size + x] = new Color32(color.r, color.g, color.b, (byte)(color.a * coverage));
             }
-            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
             texture.SetPixels32(pixels);
             texture.Apply();
             return texture;
