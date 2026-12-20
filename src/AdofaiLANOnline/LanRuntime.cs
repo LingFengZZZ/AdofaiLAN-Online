@@ -14,7 +14,9 @@ namespace AdofaiLANOnline
         internal static LanRuntime Instance { get; private set; }
         private ReadyGate _gate;
         private Harmony _readyPatches;
-        private bool _leavingChart, _enteringChart, _returnAfterLoad;
+        private const string ReturnScene = "scnLevelSelect";
+        private bool _leavingChart, _enteringChart;
+        private float? _returnRetryAt;
         private bool _spectatorInputReady;
 
         private void Awake()
@@ -39,8 +41,18 @@ namespace AdofaiLANOnline
         {
             LobbyPortal.Tick();
             _rooms.Pump();
+            // Keep ownership across attempts, including late scene changes during the retry delay.
+            if (_leavingChart)
+            {
+                if (_returnRetryAt.HasValue && Time.realtimeSinceStartup >= _returnRetryAt.Value)
+                {
+                    _returnRetryAt = null;
+                    StartCoroutine(ReturnToRoomScene());
+                }
+                return;
+            }
             SpectatorPlayback.Tick();
-            if (_gate != null && !_leavingChart && !_returnAfterLoad && !_rooms.InRound && _rooms.Results == null)
+            if (_gate != null && !_rooms.InRound && _rooms.Results == null)
                 OnRoundEnded();
             if (_showingResults && _rooms.Results == null && !_rooms.InRound) ReturnResultsOverlayToRoom();
             if ((_waitingForResults || _showingResults) && _rooms.CurrentRoom == null)
@@ -48,27 +60,22 @@ namespace AdofaiLANOnline
                 // The room vanished under the result/waiting page: leave the chart and reopen the lobby.
                 ReturnResultsOverlayToRoom();
             }
+            if (_leavingChart) return;
             CheckFinish();
             TickResultCountdown();
-            if (_waitingForResults || _showingResults) return;
-            if (_gate != null && !_leavingChart)
+            if (_waitingForResults || _showingResults || _leavingChart || _gate == null) return;
+            _gate.ReportSlowLoad(_rooms.AwaitingReady);
+            if (_gate.Failure != null || _gate.LoadTimedOut)
             {
-                if (_gate.Failure != null || _gate.LoadTimedOut)
-                {
-                    Plugin.Log("LAN 谱面加载失败: " + (_gate.Failure ?? "等待原版谱面加载超时"));
-                    _rooms.Leave();
-                    if (_enteringChart) EndChart(false);
-                    else BeginReturnToRoom();
-                }
-                else if (_returnAfterLoad || _rooms.CurrentRoom == null)
-                {
-                    // Let the original loader finish its wipe before requesting another scene.
-                    _returnAfterLoad = true;
-                    if (_gate.LoadedForLan) BeginReturnToRoom();
-                }
+                string reason = "联机谱面加载失败：" + (_gate.Failure ?? "等待原版谱面加载超时");
+                Plugin.Log(reason);
+                _rooms.FailChartStart(reason);
+                if (_gate != null) BeginReturnToRoom();
+                return;
             }
             var room = _rooms.CurrentRoom;
-            if (_gate == null || _leavingChart || _returnAfterLoad || room == null || !IsPlayingChart()) return;
+            if (room == null) { BeginReturnToRoom(); return; }
+            if (!IsPlayingChart()) return;
             _leaderboard.SetRoster(room.Players);
             _leaderboard.Tick();
             if (_gate.Started && !_rooms.IsSpectator) { ProgressSync.Tick(); PublishAccuracy(); }
@@ -104,14 +111,24 @@ namespace AdofaiLANOnline
                 LobbyUI.Instance?.FinishChartTransition(true);
                 Plugin.Log("联机谱面场景已激活。");
             }
-            if (_gate != null && !_gate.ObserveScene(current))
+            if (_gate != null && !_gate.ObserveScene(current) && !_leavingChart)
             {
-                if (!_leavingChart)
+                Plugin.Log("联机谱面加载或游玩中离开目标场景: " + current.name);
+                if (current.name == "scnEditor" || current.name == "scnCLS" || current.name == ReturnScene)
                 {
-                    Plugin.Log("联机谱面加载或游玩中离开目标场景: " + current.name);
-                    _rooms.Leave();
+                    _gate.Fail("原版载谱转入 " + current.name);
+                    return;
                 }
+                _rooms.Leave();
                 EndChart(false);
+            }
+            else if (_leavingChart && _enteringChart && current.name != ReadyGate.GameScene)
+            {
+                // The start wipe fell back to a menu/editor scene. Stop waiting for scnGame;
+                // the active return coroutine can now take the official path from here.
+                _enteringChart = false;
+                LobbyUI.Instance?.FinishChartTransition(false);
+                Plugin.Log("进谱未到达游戏场景，结束待完成的入场等待并继续返回流程: " + current.name);
             }
         }
 
@@ -153,26 +170,26 @@ namespace AdofaiLANOnline
         {
             if (_leavingChart) return;
             _leavingChart = true;
-            _returnAfterLoad = false;
-            // A stalled/paused replay can own a zero time scale. Release it before the stock wipe.
-            SpectatorPlayback.End();
-            ResumeOfficialPause();
+            _gate?.CancelStart();
+            Plugin.Log("请求返回联机大厅：场景=" + SceneManager.GetActiveScene().name +
+                ", 目标=" + GCS.sceneToLoad + ", 进入中=" + _enteringChart + ", 已就绪=" + _gate?.LoadedForLan);
             StartCoroutine(ReturnToRoomScene());
         }
 
-        private void EndChart(bool restorePrompt)
+        private void EndChart(bool restorePrompt, string returnScene = null)
         {
             SpectatorPlayback.End();
             ResetSpectatorControls();
             ClearResultsOverlay();
             if (_enteringChart) LobbyUI.Instance?.FinishChartTransition(false);
-            _enteringChart = _returnAfterLoad = false;
+            _enteringChart = false;
+            _returnRetryAt = null;
             _gate?.Clear(restorePrompt);
             _gate = null;
             _leaderboard.Clear();
             _lastAccuracy = null;
             _nextAccuracySample = 0f;
-            ChartSync.Restore();
+            ChartSync.Restore(returnScene);
         }
 
         private void PublishAccuracy()
@@ -202,14 +219,14 @@ namespace AdofaiLANOnline
 
         private void OnRoundEnded()
         {
+            _pendingResults = null;
+            if (_leavingChart) return;
             if (_waitingForResults || _showingResults)
             {
                 ReturnResultsOverlayToRoom();
                 return;
             }
-            if (_gate == null || _leavingChart) return;
-            if (_enteringChart || !_gate.LoadedForLan) _returnAfterLoad = true;
-            else BeginReturnToRoom();
+            if (_gate != null) BeginReturnToRoom();
         }
 
         private void OnApplicationFocus(bool focused)
@@ -237,7 +254,7 @@ namespace AdofaiLANOnline
         private void DrawInChartExitControls()
         {
             var room = _rooms.CurrentRoom;
-            if (room == null || _gate?.LoadedForLan != true) return;
+            if (room == null || _gate == null || !IsPlayingChart() || !_gate.OwnsScene(SceneManager.GetActiveScene())) return;
             float scale = Mathf.Clamp(Screen.height / 1080f, .75f, 2f);
             float bottom = Screen.height - 82f * scale;
             if (room.IsHost)
@@ -265,39 +282,51 @@ namespace AdofaiLANOnline
 
         private System.Collections.IEnumerator ReturnToRoomScene()
         {
-            var loader = scrLoader.instance;
-            if (loader == null)
-            {
-                _leavingChart = false;
-                EndChart(true);
-                Plugin.Log("原版加载器不可用，无法返回房间。");
-                yield break;
-            }
-
             bool returned = false;
-            string stage = "等待原版转场完成";
+            string stage = "等待进谱转场落地";
             try
             {
-                float deadline = Time.realtimeSinceStartup + 10f;
-                while (WipeVisible(loader) && Time.realtimeSinceStartup < deadline) yield return null;
-                if (WipeVisible(loader)) { Plugin.Log("返回大厅停止：原版遮罩持续可见。"); yield break; }
-                stage = "请求原版加载选关场景";
-                if (!TryReturnScene(loader)) yield break;
-                stage = "等待选关场景激活";
-                deadline = Time.realtimeSinceStartup + 10f;
-                while (SceneManager.GetActiveScene().name != "scnLevelSelect" && Time.realtimeSinceStartup < deadline)
+                // An end can arrive during the inbound wipe, while the OLD level select is still active.
+                // Wait only for scene activation (bounded by the original load timeout), never audio.
+                SpectatorPlayback.End();
+                while (_enteringChart && _gate != null && _gate.Failure == null && !_gate.LoadTimedOut)
                     yield return null;
-                if (SceneManager.GetActiveScene().name != "scnLevelSelect")
+                // The portal deliberately disables the old select menu while the lobby is open.
+                // If the inbound transition never ran, that menu cannot become responsive by itself.
+                var origin = SceneManager.GetActiveScene();
+                bool reuseLobby = _enteringChart && origin.name == ReturnScene && LobbyUI.Instance?.IsOpen == true;
+                if (reuseLobby && WipeVisible(scrLoader.instance)) yield break;
+                float deadline;
+                if (origin.name != ReturnScene)
                 {
-                    Plugin.Log("返回大厅未切换场景，当前: " + SceneManager.GetActiveScene().name);
-                    yield break;
+                    if (IsPlayingChart()) ResumeOfficialPause();
+                    stage = "等待原版加载器和转场";
+                    var loader = scrLoader.instance;
+                    if (loader == null) yield break;
+                    deadline = Time.realtimeSinceStartup + 10f;
+                    while (WipeVisible(loader) && Time.realtimeSinceStartup < deadline) yield return null;
+                    if (WipeVisible(loader)) yield break;
+                    var beforeLoad = SceneManager.GetActiveScene();
+                    if (beforeLoad.name != ReturnScene)
+                    {
+                        stage = "请求原版加载选关场景";
+                        if (!TryReturnScene(loader)) yield break;
+                        stage = "等待选关场景激活";
+                        deadline = Time.realtimeSinceStartup + 10f;
+                        // A different destination (e.g. the editor) is a failed attempt, not a
+                        // reason to wait ten more seconds for an already completed scene change.
+                        while (SceneManager.GetActiveScene() == beforeLoad && Time.realtimeSinceStartup < deadline)
+                            yield return null;
+                        if (SceneManager.GetActiveScene().name != ReturnScene) yield break;
+                    }
                 }
 
                 stage = "等待选关 UI 响应";
                 deadline = Time.realtimeSinceStartup + 10f;
                 Component menu;
-                while ((menu = LobbyPortal.CurrentLevelSelect) == null || !(LobbyPortal.Responsive?.GetValue(menu) is true))
+                while (!reuseLobby && ((menu = LobbyPortal.CurrentLevelSelect) == null || !(LobbyPortal.Responsive?.GetValue(menu) is true)))
                 {
+                    if (SceneManager.GetActiveScene().name != ReturnScene) yield break;
                     if (Time.realtimeSinceStartup >= deadline)
                     {
                         Plugin.Log("选关 UI 未就绪；存在=" + (menu != null) + ", responsive=" +
@@ -307,6 +336,7 @@ namespace AdofaiLANOnline
                     yield return null;
                 }
                 stage = "重新打开大厅 UI";
+                if (SceneManager.GetActiveScene().name != ReturnScene) yield break;
                 var lobby = LobbyUI.Instance;
                 if (lobby == null) { Plugin.Log("大厅 UI 已销毁。"); yield break; }
                 lobby.OpenBehindWipe();
@@ -315,9 +345,17 @@ namespace AdofaiLANOnline
             }
             finally
             {
-                _leavingChart = false;
-                EndChart(!returned);
-                Plugin.Log(returned ? "成功返回联机房间大厅。" : "未能返回联机房间大厅，阶段: " + stage);
+                if (returned)
+                {
+                    _leavingChart = false;
+                    EndChart(false, ReturnScene);
+                    Plugin.Log("成功返回联机房间大厅。");
+                }
+                else
+                {
+                    _returnRetryAt = Time.realtimeSinceStartup + 2f;
+                    Plugin.Log("返回联机大厅未完成，2 秒后重试：" + stage + ", 场景=" + SceneManager.GetActiveScene().name);
+                }
             }
             OnReturnedToLobby(returned);
         }
@@ -333,7 +371,7 @@ namespace AdofaiLANOnline
             if (loader == null) return false;
             try
             {
-                loader.LoadSceneWithTransition(WipeDirection.StartsFromLeft, "scnLevelSelect");
+                loader.LoadSceneWithTransition(WipeDirection.StartsFromLeft, ReturnScene);
                 return true;
             }
             catch (Exception e)
@@ -347,9 +385,10 @@ namespace AdofaiLANOnline
 
         private void OnGUI()
         {
-            if (!IsPlayingChart() || _gate == null || _leavingChart || _returnAfterLoad || _rooms.CurrentRoom == null ||
+            if (!IsPlayingChart() || _gate == null || _leavingChart || _rooms.CurrentRoom == null ||
                 _waitingForResults || _showingResults) return;
             DrawInChartExitControls();
+            if (_leavingChart || _gate == null) return;
             if (_rooms.IsSpectator) DrawSpectatorControls();
             else _gate.DrawButton(_rooms.MarkReady, _rooms.AwaitingReady);
             _leaderboard.Draw();

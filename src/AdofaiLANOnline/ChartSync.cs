@@ -17,16 +17,21 @@ namespace AdofaiLANOnline
             return "";
         }
 
-        private static Action _restore;
+        private static Action<string> _restore;
         private static string[] _launchPaths;
-        internal static bool OwnsLaunch => _launchPaths != null && ReferenceEquals(GCS.customLevelPaths, _launchPaths);
+        private static string _launchPath;
+        // The game may copy the playlist. Only accept the single chart we actually launched.
+        internal static bool OwnsLaunch => _launchPaths != null && !string.IsNullOrEmpty(_launchPath) &&
+            GCS.customLevelIndex == 0 && GCS.customLevelPaths is string[] paths && paths.Length == 1 &&
+            string.Equals(paths[0], _launchPath, StringComparison.Ordinal);
 
-        internal static void Restore()
+        internal static void Restore(string returnScene = null)
         {
             var restore = _restore;
             _restore = null;
-            restore?.Invoke();
+            restore?.Invoke(returnScene);
             _launchPaths = null;
+            _launchPath = null;
         }
 
         /// <summary>照原版开局设置加载谱面；失败返回 false。</summary>
@@ -59,17 +64,21 @@ namespace AdofaiLANOnline
                 var previousId = GCS.customLevelId;
                 var difficulty = judgment == "wide" ? Difficulty.Lenient :
                     judgment == "strict" ? Difficulty.Strict : Difficulty.Normal;
-                _restore = () =>
+                _restore = returnScene =>
                 {
                     // Keep any newer choice made by the stock game while leaving the chart.
+                    // Reading a copied playlist is safe; restoring over another owner's array isn't.
+                    bool ownsLaunch = OwnsLaunch && ReferenceEquals(GCS.customLevelPaths, _launchPaths);
+                    bool launchNotReplaced = _launchPaths == null && ReferenceEquals(GCS.customLevelPaths, previousPaths);
                     if (GCS.difficulty == difficulty) GCS.difficulty = previousDifficulty;
                     if (!GCS.speedTrialMode) GCS.speedTrialMode = previousSpeedTrial;
                     if (GCS.nextSpeedRun == 1f) GCS.nextSpeedRun = previousSpeed;
                     if (GCS.checkpointNum == 0) GCS.checkpointNum = previousCheckpoint;
                     if (GCS.useNoFail == forcedNoFail) GCS.useNoFail = previousNoFail;
                     if (!GCS.practiceMode) GCS.practiceMode = previousPractice;
-                    if (GCS.sceneToLoad == ReadyGate.GameScene) GCS.sceneToLoad = previousScene;
-                    if (!OwnsLaunch) return;
+                    if (!ownsLaunch && !launchNotReplaced) return;
+                    // An aborted start may never have reached the stock return loader.
+                    if (GCS.sceneToLoad == ReadyGate.GameScene) GCS.sceneToLoad = returnScene ?? previousScene;
                     GCS.customLevelPaths = previousPaths;
                     GCS.customLevelIndex = previousIndex;
                     GCS.internalLevelName = previousInternal;
@@ -93,8 +102,11 @@ namespace AdofaiLANOnline
                 try { controller.LoadCustomLevel(path); }
                 finally
                 {
-                    // The stock loader creates its own array. ReadyGate tracks its identity.
-                    if (!ReferenceEquals(GCS.customLevelPaths, previousPaths)) _launchPaths = GCS.customLevelPaths;
+                    if (!ReferenceEquals(GCS.customLevelPaths, previousPaths))
+                    {
+                        _launchPaths = GCS.customLevelPaths;
+                        _launchPath = path;
+                    }
                 }
                 Plugin.Log("通过原版加载器从大厅直接进入联机谱面: " + path);
                 return true;
