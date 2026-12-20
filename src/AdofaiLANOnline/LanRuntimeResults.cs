@@ -20,7 +20,7 @@ namespace AdofaiLANOnline
 
         private void CheckFinish()
         {
-            if (_waitingForResults || !_rooms.InRound || _gate?.Started != true || !ReadyGate.IsLanSceneActive) return;
+            if (_waitingForResults || _rooms.IsSpectator || !_rooms.InRound || _gate?.Started != true || !ReadyGate.IsLanSceneActive) return;
             var controller = scrController.instance;
             if (controller == null || controller.currentState != States.Won) return;
 
@@ -127,9 +127,18 @@ namespace AdofaiLANOnline
 
         private void OpenRoundResults(IReadOnlyList<RoundResult> results)
         {
-            if (_rooms.Watching) _lobbyReady = true;
             // Keep the settlement even if it lands while the countdown or the chart exit is running.
             _pendingResults = results;
+            if (_rooms.IsSpectator && _gate != null)
+            {
+                // Spectators now own a real game scene too. Never place a lobby over live chart audio.
+                if (!_waitingForResults && !_leavingChart)
+                {
+                    _waitingForResults = true;
+                    BeginResultCountdown();
+                }
+                return;
+            }
             if (!_lobbyReady) return;
             ShowResults(results);
         }

@@ -108,6 +108,7 @@ namespace AdofaiLANOnline
             _startPending = _readySent = false;
             ResetLocalResults();
             CurrentRoom = server.Snapshot;
+            SyncSelectedWatchPlayer(CurrentRoom);
             Save(CurrentRoom);
             CancelAndDispose(handoff);
             _handoff = null;
@@ -152,6 +153,7 @@ namespace AdofaiLANOnline
             _startPending = _readySent = false;
             ResetLocalResults();
             CurrentRoom = latest;
+            SyncSelectedWatchPlayer(CurrentRoom);
             Save(CurrentRoom);
             CancelAndDispose(handoff);
             _handoff = null;

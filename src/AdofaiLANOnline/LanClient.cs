@@ -34,6 +34,8 @@ namespace AdofaiLANOnline
         internal bool Closed => _connection.Closed;
         internal bool TryTake(out JObject msg) => _inbox.TryTake(out msg);
         internal bool Send(JObject msg) => _connection.Queue(msg);
+        internal bool SendReplay(ReplayFrame frame) =>
+            _connection.QueueRealtime(Wire.Encode(Wire.ReplayMessage(frame)));
 
         private LanClient(RoomConnection connection, RoomSnapshot initialRoom, string assignedName, string ticket, ChartOffer offer, int round)
         {
@@ -224,9 +226,18 @@ namespace AdofaiLANOnline
                     && downloadStatus != "installing" && downloadStatus != "ready" && downloadStatus != "failed") throw Wire.Bad();
                 if ((downloadStatus == "failed") != (downloadError != null)) throw Wire.Bad();
                 players[i] = new RoomPlayer(name, host, downloadProgress, downloadStatus, downloadError,
-                    Wire.Flag(player, "watch"), Wire.Flag(player, "done"), Wire.Flag(player, "playing"));
+                    Wire.Flag(player, "watch"), Wire.Flag(player, "done"), Wire.Flag(player, "playing"),
+                    Wire.Text(player, "watchTarget", 32, true));
             }
             if (hosts != 1) throw Wire.Bad();
+            foreach (var watcher in players)
+                if (watcher.WatchTarget.Length != 0)
+                {
+                    bool foundTarget = false;
+                    foreach (var target in players)
+                        if (target.Name == watcher.WatchTarget && !target.Spectator) { foundTarget = true; break; }
+                    if (!watcher.Spectator || !foundTarget) throw Wire.Bad();
+                }
             return new RoomSnapshot(ip, port, Wire.Text(info, "name", 64), Wire.Text(info, "description", 256, true),
                 Wire.Text(info, "title", 128, true), Wire.Text(info, "artist", 128, true), Wire.HexField(info, "hash", 64),
                 judgment, Wire.Flag(info, "password"), false, capacity, occupied, players, awaitingReady,
@@ -246,7 +257,9 @@ namespace AdofaiLANOnline
                 while (!Closed)
                 {
                     var msg = Wire.Read(_connection.Stream, Wire.FrameTimeout);
-                    if (Wire.Text(msg, "t", 16) != "pong" && !_inbox.TryAdd(msg)) return;
+                    string type = Wire.Text(msg, "t", 16);
+                    if (type == "pong") continue;
+                    if (!_inbox.TryAdd(msg) && type != "replay") return;
                 }
             }
             catch (Exception) { }

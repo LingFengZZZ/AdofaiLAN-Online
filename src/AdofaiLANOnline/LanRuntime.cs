@@ -15,6 +15,7 @@ namespace AdofaiLANOnline
         private ReadyGate _gate;
         private Harmony _readyPatches;
         private bool _leavingChart, _enteringChart, _returnAfterLoad;
+        private bool _spectatorInputReady;
 
         private void Awake()
         {
@@ -23,6 +24,8 @@ namespace AdofaiLANOnline
             catch (Exception e) { Plugin.Log("准备闸门安装失败: " + e); }
             try { LanPauseMenu.Install(); }
             catch (Exception e) { Plugin.Log("暂停菜单两项限制安装失败: " + e); }
+            try { SpectatorPlayback.Install(); _spectatorInputReady = true; }
+            catch (Exception e) { Plugin.Log("观战演播输入补丁安装失败: " + e); }
             _rooms = RoomService.Instance;
             _rooms.GameStarted += StartChart;
             _rooms.RoundReleased += ReleaseChart;
@@ -36,6 +39,9 @@ namespace AdofaiLANOnline
         {
             LobbyPortal.Tick();
             _rooms.Pump();
+            SpectatorPlayback.Tick();
+            if (_gate != null && !_leavingChart && !_returnAfterLoad && !_rooms.InRound && _rooms.Results == null)
+                OnRoundEnded();
             if (_showingResults && _rooms.Results == null && !_rooms.InRound) ReturnResultsOverlayToRoom();
             if ((_waitingForResults || _showingResults) && _rooms.CurrentRoom == null)
             {
@@ -65,7 +71,7 @@ namespace AdofaiLANOnline
             if (_gate == null || _leavingChart || _returnAfterLoad || room == null || !IsPlayingChart()) return;
             _leaderboard.SetRoster(room.Players);
             _leaderboard.Tick();
-            if (_gate.Started) { ProgressSync.Tick(); PublishAccuracy(); }
+            if (_gate.Started && !_rooms.IsSpectator) { ProgressSync.Tick(); PublishAccuracy(); }
         }
 
         private void OnDestroy()
@@ -73,6 +79,7 @@ namespace AdofaiLANOnline
             if (Instance == this) Instance = null;
             SceneManager.activeSceneChanged -= OnSceneChanged;
             EndChart(true);
+            SpectatorPlayback.Uninstall();
             LanPauseMenu.Uninstall();
             _readyPatches?.UnpatchAll(_readyPatches.Id);
             if (_rooms == null) return;
@@ -110,6 +117,11 @@ namespace AdofaiLANOnline
 
         private void StartChart(string localPath, string judgment)
         {
+            if (_rooms.IsSpectator && !_spectatorInputReady)
+            {
+                _rooms.FailChartStart("观战输入隔离补丁未就绪，无法安全进入观战谱面，详情见游戏日志。");
+                return;
+            }
             if (_leavingChart || _enteringChart)
             {
                 _rooms.ReturnToRoom();
@@ -127,6 +139,7 @@ namespace AdofaiLANOnline
             _enteringChart = true;
             ProgressSync.Reset();
             _gate = ReadyGate.Arm();
+            SpectatorPlayback.Begin();
             if (!ChartSync.Load(localPath, judgment))
             {
                 EndChart(false);
@@ -141,11 +154,16 @@ namespace AdofaiLANOnline
             if (_leavingChart) return;
             _leavingChart = true;
             _returnAfterLoad = false;
+            // A stalled/paused replay can own a zero time scale. Release it before the stock wipe.
+            SpectatorPlayback.End();
+            ResumeOfficialPause();
             StartCoroutine(ReturnToRoomScene());
         }
 
         private void EndChart(bool restorePrompt)
         {
+            SpectatorPlayback.End();
+            ResetSpectatorControls();
             ClearResultsOverlay();
             if (_enteringChart) LobbyUI.Instance?.FinishChartTransition(false);
             _enteringChart = _returnAfterLoad = false;
@@ -332,7 +350,8 @@ namespace AdofaiLANOnline
             if (!IsPlayingChart() || _gate == null || _leavingChart || _returnAfterLoad || _rooms.CurrentRoom == null ||
                 _waitingForResults || _showingResults) return;
             DrawInChartExitControls();
-            _gate.DrawButton(_rooms.MarkReady, _rooms.AwaitingReady);
+            if (_rooms.IsSpectator) DrawSpectatorControls();
+            else _gate.DrawButton(_rooms.MarkReady, _rooms.AwaitingReady);
             _leaderboard.Draw();
         }
     }

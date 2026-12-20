@@ -32,10 +32,11 @@ namespace AdofaiLANOnline
         private sealed class Member
         {
             internal RoomConnection Control, Transfer;
-            internal string Name, Ticket;
+            internal string Name, Ticket, WatchTarget = "";
             internal float DownloadProgress;
             internal string DownloadStatus, DownloadError;
             internal bool Delivered, Installed, Spectator;
+            internal int ReplaySequence;
         }
         private readonly BlockingCollection<JObject> _progress = new BlockingCollection<JObject>(64);
         private string _name, _description, _title, _artist, _password, _hostName, _ip;
@@ -114,8 +115,18 @@ namespace AdofaiLANOnline
             lock (_gate)
             {
                 if (_stopped || RoundActive || Transferring) return;
-                if (peer == null) _hostSpectator = enabled;
-                else if (_members.TryGetValue(peer, out var member)) member.Spectator = enabled;
+                if (peer == null)
+                {
+                    if (enabled) RemoveReplayPlayer(_hostName);
+                    _hostSpectator = enabled;
+                    if (!enabled) _hostWatchTarget = "";
+                }
+                else if (_members.TryGetValue(peer, out var member))
+                {
+                    if (enabled) RemoveReplayPlayer(member.Name);
+                    member.Spectator = enabled;
+                    if (!enabled) member.WatchTarget = "";
+                }
                 else return;
                 Publish();
             }
@@ -131,6 +142,7 @@ namespace AdofaiLANOnline
                     if (member.Control.Closed || !member.Installed)
                         throw new RoomException("请等待所有玩家安装完谱面。");
                 _playing.Clear();
+                ResetReplayRound();
                 foreach (var member in _members.Values)
                     if (!member.Spectator) _playing.Add(member.Control);
                 if (_hostSpectator && _playing.Count == 0) throw new RoomException("至少需要一名参赛玩家。");
@@ -305,7 +317,8 @@ namespace AdofaiLANOnline
                     default: throw Wire.Bad();
                 }
                 if (peer.Closed) return;
-                long lastProgress = -1000, lastAccuracy = -1000;
+                long lastProgress = -1000, lastAccuracy = -1000, lastReplay = 0;
+                double replayTokens = 8;
                 var elapsed = Stopwatch.StartNew();
                 while (!peer.Closed && !_stopped)
                 {
@@ -343,6 +356,18 @@ namespace AdofaiLANOnline
                             break;
                         case "watch":
                             SetSpectator(Wire.Flag(message, "enabled"), peer);
+                            break;
+                        case "watchTarget":
+                            SelectMemberWatchTarget(peer, Wire.Text(message, "name", 32, true));
+                            break;
+                        case "replay":
+                            long replayNow = elapsed.ElapsedMilliseconds;
+                            // A 20 Hz sender can arrive in bursts after scheduling or TCP jitter.
+                            replayTokens = Math.Min(8, replayTokens + (replayNow - lastReplay) / 25d);
+                            lastReplay = replayNow;
+                            if (replayTokens < 1) break;
+                            replayTokens -= 1;
+                            ReceiveMemberReplay(peer, message);
                             break;
                         case "finish":
                             FinishMember(peer, message);
@@ -480,7 +505,8 @@ namespace AdofaiLANOnline
             {
                 if (_stopped || peer.Closed) return;
                 bool watch = false;
-                if (migrating ? !AdmitMover(request, name, out watch) : Transferring || key != _password) reject = "moving";
+                string watchTarget = "";
+                if (migrating ? !AdmitMover(request, name, out watch, out watchTarget) : Transferring || key != _password) reject = "moving";
                 else if (_members.Count + 1 >= _capacity) reject = "full";
                 else if (RoundActive) reject = "started";
                 else
@@ -492,6 +518,7 @@ namespace AdofaiLANOnline
                     {
                         Control = peer,
                         Name = assigned,
+                        WatchTarget = watchTarget,
                         Ticket = Wire.Hex(random),
                         Installed = migrating, Delivered = migrating, Spectator = watch,
                         DownloadProgress = migrating ? 1f : 0f,
@@ -552,6 +579,7 @@ namespace AdofaiLANOnline
                 if (_members.TryGetValue(peer, out var member))
                 {
                     _members.Remove(peer);
+                    RemoveReplayPlayer(member.Name);
                     if (_outgoing != null && !_outgoing.Broadcast) AbortHandoff();
                     _tickets.Remove(member.Ticket);
                     transfer = member.Transfer;
@@ -584,11 +612,12 @@ namespace AdofaiLANOnline
         private RoomSnapshot MakeSnapshot(bool host)
         {
             var players = new RoomPlayer[_members.Count + 1];
-            players[0] = new RoomPlayer(_hostName, true, spectator: _hostSpectator, finished: _finished.ContainsKey(_hostName), playing: _hostPlaying);
+            players[0] = new RoomPlayer(_hostName, true, spectator: _hostSpectator, finished: _finished.ContainsKey(_hostName),
+                playing: _hostPlaying, watchTarget: WatchTargetInRoster(_hostWatchTarget));
             int i = 1;
             foreach (var member in _members.Values) players[i++] = new RoomPlayer(member.Name, false,
                 member.DownloadProgress, member.DownloadStatus, member.DownloadError, member.Spectator,
-                _finished.ContainsKey(member.Name), _playing.Contains(member.Control));
+                _finished.ContainsKey(member.Name), _playing.Contains(member.Control), WatchTargetInRoster(member.WatchTarget));
             return new RoomSnapshot(_ip, _port, _name, _description, _title, _artist, _hash, _judgment,
                 _password.Length != 0, host, _capacity, RoundActive, players, _awaitingReady,
                 RoundActive, _syncMode);
@@ -610,11 +639,13 @@ namespace AdofaiLANOnline
             state["roundOccupied"] = RoundActive;
             state["syncMode"] = _syncMode;
             var players = new JArray(new JObject { ["name"] = _hostName, ["host"] = true, ["watch"] = _hostSpectator,
+                ["watchTarget"] = WatchTargetInRoster(_hostWatchTarget),
                 ["done"] = _finished.ContainsKey(_hostName), ["playing"] = _hostPlaying, ["download"] = JValue.CreateNull() });
             foreach (var member in _members.Values)
             {
                 var player = new JObject { ["name"] = member.Name, ["host"] = false,
-                    ["watch"] = member.Spectator, ["done"] = _finished.ContainsKey(member.Name), ["playing"] = _playing.Contains(member.Control),
+                    ["watch"] = member.Spectator, ["watchTarget"] = WatchTargetInRoster(member.WatchTarget),
+                    ["done"] = _finished.ContainsKey(member.Name), ["playing"] = _playing.Contains(member.Control),
                     ["download"] = member.DownloadProgress, ["downloadStatus"] = member.DownloadStatus };
                 if (member.DownloadError != null) player["downloadError"] = member.DownloadError;
                 players.Add(player);

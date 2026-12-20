@@ -10,6 +10,10 @@ namespace AdofaiLANOnline
         private const float ControlGlass = 0.66f;
         private const float FieldGlass = 0.56f;
         private const float CardCorner = 18f;
+        private const float ShellCorner = 22f;
+        private static readonly Color SharedShellColor = new Color(.02f, .03f, .05f, .50f);
+        private Sprite _shellSprite;
+        private Texture2D _shellTexture;
         private const float ControlCorner = 10f;
         private const float MeterHeight = 8f, MeterWidth = 445f;
         private const int TextureDensity = 4;
@@ -19,7 +23,7 @@ namespace AdofaiLANOnline
         internal static readonly Color Accent = new Color(.48f, .82f, 1f);
         private static readonly Color ActionInk = new Color(.38f, .88f, 1f);
         private static readonly Color Alert = new Color(1f, .46f, .48f);
-        private static readonly Color VeilColor = new Color(.012f, .018f, .045f, .32f);
+        private static readonly Color VeilColor = new Color(.025f, .03f, .055f, .50f);
         internal static readonly Color ShellColor = new Color(.018f, .026f, .065f, .38f);
         internal static readonly Color CardColor = new Color(.045f, .075f, .15f, Glass);
         internal static readonly Color ControlColor = new Color(.065f, .11f, .20f, ControlGlass);
@@ -160,7 +164,7 @@ namespace AdofaiLANOnline
             colors.pressedColor = Gray(.80f);
             colors.disabledColor = Gray(.58f);
             colors.colorMultiplier = 1f;
-            colors.fadeDuration = 0f;
+            colors.fadeDuration = UiMotion.Duration;
             button.colors = colors;
             button.onClick.AddListener(() => action());
             return button;
@@ -177,7 +181,7 @@ namespace AdofaiLANOnline
                     font = _font,
                     fontSize = 19,
                     fontStyle = FontStyle.Bold,
-                    border = new RectOffset((int)ControlCorner, (int)ControlCorner, (int)ControlCorner, (int)ControlCorner),
+                    border = new RectOffset(0, 0, 0, 0),
                     padding = new RectOffset(8, 8, 4, 4),
                     wordWrap = false
                 };
@@ -192,22 +196,28 @@ namespace AdofaiLANOnline
             }
 
             _gameplayButtonStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(rect.height * 0.38f));
-            Color previous = GUI.backgroundColor;
             bool wasEnabled = GUI.enabled;
             GUI.enabled = wasEnabled && interactive;
             Color color = primary ? ActionColor : ControlColor;
-            GUI.backgroundColor = interactive && rect.Contains(Event.current.mousePosition) ? Tint(color, 1.12f) : color;
-            try { return GUI.Button(rect, caption, _gameplayButtonStyle); }
+            if (GUI.enabled && rect.Contains(Event.current.mousePosition)) color = Tint(color, 1.12f);
+            if (!GUI.enabled) color = Tint(color, .58f);
+            try
+            {
+                // GUIStyle borders use texture pixels, while the uGUI skin is generated at 4x.
+                // Draw the logical radius directly so short buttons retain their round corners.
+                GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0f,
+                    color, 0f, ControlCorner);
+                return GUI.Button(rect, caption, _gameplayButtonStyle);
+            }
             finally
             {
-                GUI.backgroundColor = previous;
                 GUI.enabled = wasEnabled;
             }
         }
 
         private void SetButtonState(GUIStyleState state)
         {
-            state.background = _roundedSmallTexture;
+            state.background = null;
             state.textColor = Ink;
         }
 
@@ -233,7 +243,7 @@ namespace AdofaiLANOnline
             field.targetGraphic = image;
             field.selectionColor = new Color(.35f, .78f, 1f, .32f);
             var colors = field.colors;
-            colors.fadeDuration = 0f;
+            colors.fadeDuration = UiMotion.Duration;
             field.colors = colors;
             field.textComponent = value;
             field.placeholder = placeholder;

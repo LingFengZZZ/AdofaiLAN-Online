@@ -9,7 +9,7 @@ using Newtonsoft.Json.Linq;
 
 namespace AdofaiLANOnline
 {
-    // AL28 (0.5.0): spectators and host transfer + unsigned 16-bit big-endian JSON byte count.
+    // AL29: gameplay replay frames + AL28 room features + unsigned 16-bit JSON byte count.
     internal static partial class Wire
     {
         internal const int FrameTimeout = 10000;
@@ -17,7 +17,7 @@ namespace AdofaiLANOnline
         internal const int TransferTimeout = 180000;
         internal const int ChunkSize = 48 * 1024;
         private const int MaxPayload = 16384;
-        private static readonly byte[] Magic = { 0x41, 0x4c, 0x32, 0x38 };
+        private static readonly byte[] Magic = { 0x41, 0x4c, 0x32, 0x39 };
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
         internal static JObject Make(string type) => new JObject { ["t"] = type };
@@ -102,7 +102,7 @@ namespace AdofaiLANOnline
             }
         }
 
-        internal static RoomException Bad() => new RoomException("收到不兼容或无效的 0.2.8 房间消息。");
+        internal static RoomException Bad() => new RoomException("收到不兼容或无效的 0.2.9 房间消息。");
 
         internal static string Text(JObject obj, string key, int max, bool allowEmpty = false)
         {

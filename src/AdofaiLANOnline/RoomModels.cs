@@ -76,7 +76,8 @@ namespace AdofaiLANOnline
     internal sealed class RoomPlayer
     {
         internal RoomPlayer(string name, bool isHost, float? downloadProgress = null,
-            string downloadStatus = null, string downloadError = null, bool spectator = false, bool finished = false, bool playing = false)
+            string downloadStatus = null, string downloadError = null, bool spectator = false, bool finished = false,
+            bool playing = false, string watchTarget = null)
         {
             Name = name;
             IsHost = isHost;
@@ -86,6 +87,7 @@ namespace AdofaiLANOnline
             Spectator = spectator;
             Finished = finished;
             Playing = playing;
+            WatchTarget = watchTarget ?? "";
         }
         public string Name { get; }
         public bool IsHost { get; }
@@ -95,6 +97,7 @@ namespace AdofaiLANOnline
         public bool Spectator { get; }
         public bool Finished { get; }
         public bool Playing { get; }
+        public string WatchTarget { get; }
     }
 
     internal sealed class RoomException : Exception

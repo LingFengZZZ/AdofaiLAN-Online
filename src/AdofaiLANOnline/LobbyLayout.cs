@@ -24,67 +24,167 @@ namespace AdofaiLANOnline
         private string _localStatus = "", _roomListKey, _playerListKey;
         private bool _statusIsError;
         private bool _betweenForms;
+        private float _shellBlend, _shellFrom, _shellStart;
+        private bool _shellMoving;
 
         private const float PanelDuration = UiMotion.Duration;
         private sealed class PanelMotion
         {
             internal CanvasGroup Group;
-            internal RectTransform Rect;
-            internal Vector2 BasePosition;
+            internal bool Retire;
             internal bool Visible;
             internal float Start;
             internal float From;
         }
         private readonly Dictionary<GameObject, PanelMotion> _panelMotions = new Dictionary<GameObject, PanelMotion>();
 
-        /// <summary>统一的面板显隐动效：非线性缩放 + 淡入淡出，打开时置顶。</summary>
-        private void ShowPanel(GameObject panel, bool show)
+        private readonly List<GameObject> _finishedPanels = new List<GameObject>();
+
+        // Apply the initial opacity synchronously: callbacks can run after this frame's Update.
+        private void ShowPanel(GameObject panel, bool show, bool entering = false, bool retire = false)
         {
             if (panel == null) return;
+            if (_panelMotions.TryGetValue(panel, out var running))
+            {
+                if (running.Visible == show) { running.Retire |= retire; return; }
+            }
+            else if (panel.activeSelf == show && !entering)
+            {
+                if (retire) Destroy(panel);
+                return;
+            }
             var group = panel.GetComponent<CanvasGroup>();
             if (group == null) group = panel.AddComponent<CanvasGroup>();
-            if (!_panelMotions.TryGetValue(panel, out var motion))
-                _panelMotions[panel] = motion = new PanelMotion
-                {
-                    Rect = (RectTransform)panel.transform,
-                    BasePosition = ((RectTransform)panel.transform).anchoredPosition,
-                    Visible = panel.activeSelf
-                };
-            // 目标状态未变时不要重启动画：淡出过程中 activeSelf 仍为 true，
-            // 每帧调用会把 Start 顶回当前时间，面板永远停在淡出起点。
-            if (motion.Visible == show) return;
-            motion.Group = group;
-            motion.From = show && !panel.activeSelf ? 0f : group.alpha;
-            motion.Visible = show;
-            motion.Start = Time.unscaledTime;
-            if (show) motion.Rect.anchoredPosition = motion.BasePosition + Vector2.up * 42f;
+            if (show && (entering || !panel.activeSelf)) group.alpha = 0f;
+            group.interactable = group.blocksRaycasts = show;
+            _panelMotions[panel] = new PanelMotion
+            {
+                Group = group, Visible = show, Start = Time.unscaledTime, From = group.alpha, Retire = retire
+            };
             if (!show) return;
             panel.SetActive(true);
-            panel.transform.SetAsLastSibling();
+            if (panel == _passwordDialog || panel == _resultsOverlay || panel == _transferMenu)
+                panel.transform.SetAsLastSibling();
         }
 
         private void TickPanelMotion()
         {
+            TickLabelMotion();
+            TickRowMotion();
             foreach (var pair in _panelMotions)
             {
                 var motion = pair.Value;
-                if (motion.Group == null) continue;
+                if (motion.Group == null) { _finishedPanels.Add(pair.Key); continue; }
                 float elapsed = Mathf.Clamp01((Time.unscaledTime - motion.Start) / PanelDuration);
                 float target = motion.Visible ? 1f : 0f;
                 float value = Mathf.Lerp(motion.From, target, UiMotion.Ease(elapsed));
                 motion.Group.alpha = value;
-                motion.Rect.anchoredPosition = motion.BasePosition + Vector2.up * (42f * (1f - value));
-                if (elapsed >= 1f)
-                {
-                    motion.Rect.anchoredPosition = motion.BasePosition;
-                    if (!motion.Visible) pair.Key.SetActive(false);
-                }
+                if (elapsed >= 1f) _finishedPanels.Add(pair.Key);
             }
+            // SetActive can dispatch callbacks, so finish outside the dictionary enumeration.
+            foreach (var panel in _finishedPanels)
+            {
+                if (!_panelMotions.TryGetValue(panel, out var motion)) continue;
+                _panelMotions.Remove(panel);
+                if (panel == null || motion.Visible) continue;
+                panel.SetActive(false);
+                if (motion.Retire) Destroy(panel);
+            }
+            _finishedPanels.Clear();
+        }
+
+        // Categorical labels change at zero opacity; live percentages and input fields stay direct.
+        private sealed class LabelMotion
+        {
+            internal Text Label;
+            internal CanvasGroup Group;
+            internal string Target;
+            internal Color Tint;
+            internal float Start, From;
+        }
+        private readonly List<LabelMotion> _labelMotions = new List<LabelMotion>();
+
+        private void ChangeLabel(Text label, string value, Color tint)
+        {
+            for (int i = 0; i < _labelMotions.Count; i++)
+            {
+                var active = _labelMotions[i];
+                if (active.Label != label) continue;
+                if (active.Target == value && active.Tint == tint) return;
+                active.Target = value;
+                active.Tint = tint;
+                active.From = active.Group.alpha;
+                active.Start = Time.unscaledTime;
+                return;
+            }
+            if (label.text == value && label.color == tint) return;
+            if (!label.gameObject.activeInHierarchy)
+            {
+                Display(label, value);
+                label.color = tint;
+                return;
+            }
+            var group = label.GetComponent<CanvasGroup>() ?? label.gameObject.AddComponent<CanvasGroup>();
+            if (string.IsNullOrEmpty(label.text)) group.alpha = 0f;
+            _labelMotions.Add(new LabelMotion
+            {
+                Label = label, Group = group, Target = value, Tint = tint, Start = Time.unscaledTime, From = group.alpha
+            });
+        }
+
+        private void TickLabelMotion()
+        {
+            for (int i = _labelMotions.Count - 1; i >= 0; i--)
+            {
+                var motion = _labelMotions[i];
+                if (motion.Label == null) { _labelMotions.RemoveAt(i); continue; }
+                float t = (Time.unscaledTime - motion.Start) / PanelDuration;
+                if (t < .5f && motion.From > 0f)
+                    motion.Group.alpha = motion.From * (1f - UiMotion.Ease(2f * t));
+                else
+                {
+                    Display(motion.Label, motion.Target);
+                    motion.Label.color = motion.Tint;
+                    motion.Group.alpha = UiMotion.Ease(motion.From > 0f ? 2f * t - 1f : t);
+                }
+                if (t >= 1f) _labelMotions.RemoveAt(i);
+            }
+        }
+
+        private sealed class RowMove
+        {
+            internal Vector2 From, To;
+            internal float Start;
+        }
+        private readonly Dictionary<RectTransform, RowMove> _rowMoves = new Dictionary<RectTransform, RowMove>();
+        private readonly List<RectTransform> _finishedMoves = new List<RectTransform>();
+
+        private void MoveRow(GameObject row, float top)
+        {
+            var rect = (RectTransform)row.transform;
+            var target = new Vector2(rect.anchoredPosition.x, -top);
+            if (_rowMoves.TryGetValue(rect, out var move) && move.To == target) return;
+            if (rect.anchoredPosition == target) { _rowMoves.Remove(rect); return; }
+            _rowMoves[rect] = new RowMove { From = rect.anchoredPosition, To = target, Start = Time.unscaledTime };
+        }
+
+        private void TickRowMotion()
+        {
+            foreach (var pair in _rowMoves)
+            {
+                var move = pair.Value;
+                float t = (Time.unscaledTime - move.Start) / PanelDuration;
+                if (pair.Key != null) pair.Key.anchoredPosition = Vector2.Lerp(move.From, move.To, UiMotion.Ease(t));
+                if (pair.Key == null || t >= 1f) _finishedMoves.Add(pair.Key);
+            }
+            foreach (var rect in _finishedMoves) _rowMoves.Remove(rect);
+            _finishedMoves.Clear();
         }
 
         private void Navigate(Page next)
         {
             if (_animating || next == _page || _transitioning) return;
+            _shellMoving = false;
             if (_menuOpen) ShowTransferMenu(false);
             _targetPage = next;
             _motionStart = Time.unscaledTime;
@@ -126,6 +226,11 @@ namespace AdofaiLANOnline
             _addForm.SetActive(page == Page.Add);
             _roomView.SetActive(page == Page.Room);
             _watchPage.SetActive(page == Page.Watch);
+            PrepareHeader(page);
+        }
+
+        private void PrepareHeader(Page page)
+        {
             _backButton.gameObject.SetActive(page != Page.Watch);
             Display(_backButton.GetComponentInChildren<Text>(true), page == Page.Settings ? "‹  返回房间" : "‹  返回大厅");
             Display(_formHint, page == Page.Watch ? "实时观战" : page == Page.Settings ? "高级设置" : page == Page.Create ? "创建房间" : page == Page.Add ? "添加房间" : "房间详情");
@@ -137,6 +242,7 @@ namespace AdofaiLANOnline
             _page = _targetPage = page;
             _animating = false;
             _betweenForms = false;
+            _headerMotion.alpha = 1f;
             ResetFormMotion(_createForm);
             ResetFormMotion(_addForm);
             ResetFormMotion(_roomView);
@@ -158,46 +264,60 @@ namespace AdofaiLANOnline
             float blend = UiMotion.Ease(elapsed);
             if (_betweenForms)
             {
-                SetFormMotion(Form(_page), -72f * blend, 1f - 0.04f * blend, 1f - blend);
-                SetFormMotion(Form(_targetPage), 72f * (1f - blend), 0.96f + 0.04f * blend, blend);
+                SetFormMotion(Form(_page), -86f * blend, -10f * blend, 1f - blend);
+                SetFormMotion(Form(_targetPage), 86f * (1f - blend), 10f * (1f - blend), blend);
+                // Shared title, status and back button change only at the fade's midpoint.
+                _headerMotion.alpha = UiMotion.Ease(Mathf.Abs(2f * elapsed - 1f));
+                PrepareHeader(elapsed < .5f ? _page : _targetPage);
                 if (elapsed >= 1f) SetPageImmediate(_targetPage);
                 return;
             }
             float secondary = _targetPage == Page.Main ? 1f - blend : blend;
-            bool returningToMain = _targetPage == Page.Main;
-            SetPageMotion(_mainPage, returningToMain ? 72f * secondary : -72f * secondary,
-                returningToMain ? 0.96f + 0.04f * (1f - secondary) : 1f - 0.04f * secondary, 1f - secondary);
-            SetPageMotion(_secondaryPage, returningToMain ? -72f * (1f - secondary) : 72f * (1f - secondary),
-                returningToMain ? 0.96f + 0.04f * secondary : 0.96f + 0.04f * secondary, secondary);
+            _mainPage.anchoredPosition = new Vector2(-142f * secondary, 0f);
+            _secondaryPage.anchoredPosition = new Vector2(142f * (1f - secondary), 0f);
+            _mainPage.localScale = Vector3.one * (1f - .01f * secondary);
+            _secondaryPage.localScale = Vector3.one * (.99f + .01f * secondary);
             _mainMotion.alpha = 1f - secondary;
             _secondaryMotion.alpha = secondary;
             LayoutShell(secondary);
             if (elapsed >= 1f) SetPageImmediate(_targetPage);
         }
 
-        private static void ResetFormMotion(GameObject form) => SetFormMotion(form, 0f, 1f, 1f);
+        private void ResetFormMotion(GameObject form) => SetFormMotion(form, 0f, 0f, 1f);
 
-        private static void SetPageMotion(RectTransform page, float y, float scale, float alpha)
-        {
-            page.anchoredPosition = new Vector2(0f, y);
-            page.localScale = Vector3.one * scale;
-        }
-
-        private static void SetFormMotion(GameObject form, float y, float scale, float alpha)
+        private void SetFormMotion(GameObject form, float x, float y, float alpha)
         {
             var rect = (RectTransform)form.transform;
-            Fill(rect, 42f, 136f, 42f, 72f);
-            rect.anchoredPosition += new Vector2(0f, y);
+            if (form == _roomView || form == _watchPage) Fill(rect, 42f, 128f, 42f, 64f);
+            else Fill(rect, 42f, 136f, 42f, 72f);
+            rect.anchoredPosition += new Vector2(x, y);
+            float scale = .985f + .015f * Mathf.Clamp01(alpha);
             rect.localScale = new Vector3(scale, scale, 1f);
             form.GetComponent<CanvasGroup>().alpha = alpha;
+        }
+
+        private void SetOverlayLayout(bool secondary, bool animate)
+        {
+            _shellFrom = _shellBlend;
+            _shellStart = Time.unscaledTime;
+            _shellMoving = animate && _shellFrom != (secondary ? 1f : 0f);
         }
 
         private void LayoutShell(float secondary)
         {
             if (_layout == null) return;
-            _layout.localScale = Vector3.one;
-            _shell.sizeDelta = new Vector2(PageWidth, PageHeight);
-            _shell.anchoredPosition = Vector2.zero;
+            if (_shellMoving)
+            {
+                float t = (Time.unscaledTime - _shellStart) / MotionDuration;
+                secondary = Mathf.Lerp(_shellFrom, secondary, UiMotion.Ease(t));
+                if (t >= 1f) _shellMoving = false;
+            }
+            _shellBlend = secondary;
+            var available = ((RectTransform)_root.transform).rect.size;
+            float scale = Mathf.Max(.01f, Mathf.Min(1.12f, Mathf.Min(available.x / 1500f, available.y / 960f)));
+            _layout.localScale = new Vector3(scale, scale, 1f);
+            _shell.sizeDelta = new Vector2(Mathf.Lerp(1440f, 1480f, secondary), Mathf.Lerp(900f, 928f, secondary));
+            _shell.anchoredPosition = new Vector2(Mathf.Lerp(-8f, 8f, secondary), 0f);
         }
 
         private void Back()
@@ -378,7 +498,7 @@ namespace AdofaiLANOnline
                 if (error.Length > 0) SetStatus(error, true);
                 _lastError = error;
             }
-            if (_operation != Operation.None && !service.Busy && !_animating && !_transitioning)
+            if (_operation != Operation.None && !service.Busy && !_animating && !_transitioning && !_resultsVisible)
             {
                 var completed = _operation;
                 _operation = Operation.None;
@@ -403,8 +523,8 @@ namespace AdofaiLANOnline
             RefreshRoomTools(service, room);
             if (!_animating && !_transitioning && !_resultsVisible)
             {
-                if (service.Watching && _page != Page.Watch) Navigate(Page.Watch);
-                else if (!service.Watching && _page == Page.Watch) Navigate(room == null ? Page.Main : Page.Room);
+                // The chart transition owns live spectating. Never start a competing lobby navigation.
+                if (_page == Page.Watch && !service.Watching) Navigate(room == null ? Page.Main : Page.Room);
                 else if (room != null && _page == Page.Main) { ClosePassword(); Navigate(Page.Room); }
                 else if (room == null && (_page == Page.Room || _page == Page.Settings)) Navigate(Page.Main);
                 else if (_page == Page.Settings && room?.IsHost != true) Navigate(Page.Room);
@@ -414,10 +534,10 @@ namespace AdofaiLANOnline
             if (room != null && (_page == Page.Watch || _targetPage == Page.Watch)) RefreshWatchPage(service, room);
             _createForm.GetComponent<CanvasGroup>().interactable = !service.Busy;
             string status = service.Transferring ? "正在转让房主，请保持连接…" : service.Busy ? (_operation == Operation.UpdateRoom ? "正在打包新谱面…" : "正在处理…") : _localStatus;
-            Display(_statusText, status);
-            Display(_secondaryStatus, status);
-            Display(_passwordStatus, status);
-            _statusText.color = _secondaryStatus.color = _passwordStatus.color = _statusIsError && !service.Busy ? Alert : Muted;
+            Color statusTint = _statusIsError && !service.Busy ? Alert : Muted;
+            ChangeLabel(_statusText, status, statusTint);
+            ChangeLabel(_secondaryStatus, status, statusTint);
+            ChangeLabel(_passwordStatus, status, statusTint);
         }
 
         private static void KeyPart(StringBuilder builder, string value)
@@ -440,24 +560,44 @@ namespace AdofaiLANOnline
             string listKey = key.ToString();
             if (_roomListKey == listKey) return;
             _roomListKey = listKey;
-            ClearRows(_roomRows);
+            var previous = new Dictionary<string, GameObject>(_roomRows);
+            _roomRows.Clear();
             float y = 0f;
             foreach (var snapshot in rooms)
             {
+                key.Clear();
+                KeyPart(key, snapshot.Endpoint);
+                KeyPart(key, snapshot.Name);
+                KeyPart(key, snapshot.Description);
+                key.Append(snapshot.HasPassword ? 'Y' : 'N');
+                string id = key.ToString();
+                if (previous.TryGetValue(id, out var existing))
+                {
+                    previous.Remove(id);
+                    _roomRows[id] = existing;
+                    MoveRow(existing, y);
+                    y += 92f;
+                    continue;
+                }
                 var row = ClickSurface("SavedRoom", _roomContent, 0, y, 810, 82, () => ActivateRoom(snapshot));
                 Copy(Preview(snapshot.Name, 30), row.transform, 18, 8, 540, 30, 19, Ink, bold: true);
                 string notes = string.IsNullOrWhiteSpace(snapshot.Description) ? "暂无描述" : Preview(snapshot.Description, 72);
                 Copy(notes, row.transform, 18, 39, 555, 31, 14, Muted);
                 Copy(snapshot.HasPassword ? "需密码" : "公开", row.transform, 586, 8, 206, 24, 14, Accent, TextAnchor.MiddleRight);
                 Copy(Preview(snapshot.Endpoint, 30), row.transform, 586, 39, 206, 30, 13, Muted, TextAnchor.MiddleRight);
-                _roomRows.Add(row.gameObject);
+                _roomRows[id] = row.gameObject;
+                ShowPanel(row.gameObject, true, entering: true);
                 y += 92f;
             }
             if (y == 0f)
-                _roomRows.Add(Copy("还没有房间。可创建房间，或通过 IP 地址添加好友的房间。", _roomContent,
-                    16, 8, 760, 55, 18, Muted).gameObject);
-            _roomContent.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(430f, y));
-            _roomScroll.verticalNormalizedPosition = 1f;
+            {
+                var empty = Copy("还没有房间。可创建房间，或通过 IP 地址添加好友的房间。", _roomContent,
+                    16, 8, 760, 55, 18, Muted).gameObject;
+                _roomRows[""] = empty;
+                ShowPanel(empty, true, entering: true);
+            }
+            foreach (var old in previous.Values) ShowPanel(old, false, retire: true);
+            _roomContent.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(474f, y));
         }
 
         private void RefreshPlayers(RoomSnapshot room, bool busy)
@@ -472,13 +612,13 @@ namespace AdofaiLANOnline
                 item.Value.targetGraphic.color = item.Key == room.Judgment ? ActionColor : ControlColor;
                 item.Value.GetComponentInChildren<Text>(true).color = item.Key == room.Judgment ? ActionInk : Ink;
             }
-            _startButton.gameObject.SetActive(room.IsHost);
-            if (_settingsButton != null) _settingsButton.gameObject.SetActive(room.IsHost);
+            ShowPanel(_startButton.gameObject, room.IsHost);
+            ShowPanel(_settingsButton.gameObject, room.IsHost);
             _settingsButton.interactable = !busy && !room.RoundOccupied;
             bool watching = RoomService.Instance.IsSpectator;
             _watchButton.interactable = !busy && !room.RoundOccupied;
             _watchButton.targetGraphic.color = watching ? ActionColor : ControlColor;
-            Display(_watchButton.GetComponentInChildren<Text>(true), watching ? "观战模式：开启" : "观战模式：关闭");
+            ChangeLabel(_watchButton.GetComponentInChildren<Text>(true), watching ? "观战模式：开启" : "观战模式：关闭", Ink);
             var players = room.Players;
             bool hasPlayers = false;
             bool downloading = false;
@@ -507,27 +647,67 @@ namespace AdofaiLANOnline
                 return;
             }
             _playerListKey = listKey;
-            ClearRows(_playerRows);
+            var previous = new Dictionary<string, DownloadMeter>(_playerRows);
+            _playerRows.Clear();
             _downloadMeters.Clear();
             float y = 0f;
             foreach (var player in players)
             {
+                string id = room.Endpoint + "\0" + player.Name;
+                if (previous.TryGetValue(id, out var existing))
+                {
+                    previous.Remove(id);
+                    MoveRow(existing.Row, y);
+                    UpdatePlayerRole(existing, player);
+                    _playerRows[id] = existing;
+                    _downloadMeters.Add(existing);
+                    y += 67f;
+                    continue;
+                }
                 var row = Surface("Player", _playerContent, ControlColor, 0, y, 776, 58);
                 var nickname = Copy(Preview(player.Name, 40), row.transform, 18, 0, 535, 58, 17, Ink);
-                if (player.Spectator) AddEye(nickname);
-                Copy(player.IsHost ? "房主" : player.Spectator ? "观战" : "玩家", row.transform, 620, 0, 138, 58, 14, player.IsHost ? Accent : Muted, TextAnchor.MiddleRight);
+                var role = Copy("", row.transform, 600, 0, 48, 58, 14, Muted, TextAnchor.MiddleCenter);
+                string targetName = player.Name;
+                var watch = Click("观战此人", row.transform, 652, 9, 112, 40, () =>
+                {
+                    var service = RoomService.Instance;
+                    if (service == null || !service.IsSpectator || service.Busy || _animating || _transitioning) return;
+                    service.SelectWatchPlayer(targetName);
+                });
+                watch.gameObject.SetActive(false);
                 var meter = Node("ChartDownload", row.transform);
                 Place(meter, 18, 31, 580, 21);
                 var track = MeterPart("Track", meter, 6, FieldColor);
                 var bar = MeterPart("Progress", track, 0, ActionInk);
                 var value = Copy("", meter, 455, 0, 125, 21, 13, Muted);
-                _downloadMeters.Add(new DownloadMeter { Name = nickname, Root = meter.gameObject, Fill = bar, Value = value });
-                _playerRows.Add(row.gameObject);
+                meter.gameObject.SetActive(false);
+                bar.gameObject.SetActive(false);
+                var entry = new DownloadMeter
+                {
+                    Row = row.gameObject, Role = role, Name = nickname, Root = meter.gameObject,
+                    Fill = bar, Value = value, Watch = watch, WatchLabel = watch.GetComponentInChildren<Text>(true)
+                };
+                UpdatePlayerRole(entry, player);
+                _downloadMeters.Add(entry);
+                _playerRows[id] = entry;
+                ShowPanel(row.gameObject, true, entering: true);
                 y += 67f;
             }
-            _playerContent.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(404f, y));
-            _playerScroll.verticalNormalizedPosition = 1f;
+            foreach (var old in previous.Values) ShowPanel(old.Row, false, retire: true);
+            _playerContent.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(414f, y));
             RefreshDownloadMeters(players);
+        }
+
+        private void UpdatePlayerRole(DownloadMeter entry, RoomPlayer player)
+        {
+            string caption = player.IsHost ? "房主" : player.Spectator ? "观战" : "玩家";
+            ChangeLabel(entry.Role, caption, player.IsHost ? Accent : Muted);
+            if (player.Spectator && entry.Eye == null)
+            {
+                entry.Eye = AddEye(entry.Name);
+                ShowPanel(entry.Eye, true, entering: true);
+            }
+            else ShowPanel(entry.Eye, player.Spectator);
         }
 
         private static string JudgmentNote(string judgment)
@@ -539,35 +719,59 @@ namespace AdofaiLANOnline
 
         private sealed class DownloadMeter
         {
-            internal Text Name;
+            internal Text Name, Role;
+            internal GameObject Row, Eye;
+            internal Button Watch;
+            internal Text WatchLabel;
             internal GameObject Root;
             internal RectTransform Fill;
             internal Text Value;
-            internal float Shown, StartValue, TargetValue, MotionStart;
+            internal readonly ProgressMotion Motion = new ProgressMotion();
+        }
+
+        // Coalesce samples while a segment runs. Restarting a quintic every update stalls near zero.
+        private sealed class ProgressMotion
+        {
+            private float _from, _to, _start;
+            internal float Sample(float target)
+            {
+                float t = (Time.unscaledTime - _start) / UiMotion.Duration;
+                float shown = Mathf.Lerp(_from, _to, UiMotion.Ease(t));
+                if (target < _to) _from = _to = shown = 0f;
+                if ((_from == _to || t >= 1f) && target != _to)
+                {
+                    _from = shown;
+                    _to = target;
+                    _start = Time.unscaledTime;
+                }
+                return shown;
+            }
         }
 
         private void RefreshDownloadMeters(IReadOnlyList<RoomPlayer> players)
         {
+            var service = RoomService.Instance;
             for (int i = 0; i < players.Count; i++)
             {
                 var meter = _downloadMeters[i];
-                float target = Mathf.Clamp01(players[i].DownloadProgress ?? 1f);
-                // An existing player row is reused when a new package starts at zero.
-                if (target < meter.TargetValue) meter.Shown = 0f;
-                if (Mathf.Abs(target - meter.TargetValue) > 0.001f || target < meter.TargetValue)
+                bool selectable = service.IsSpectator && !players[i].Spectator;
+                ShowPanel(meter.Watch.gameObject, selectable);
+                if (selectable)
                 {
-                    meter.StartValue = meter.Shown;
-                    meter.TargetValue = target;
-                    meter.MotionStart = Time.unscaledTime;
+                    bool selected = service.SelectedWatchPlayer == players[i].Name;
+                    ChangeLabel(meter.WatchLabel, selected ? "已选择" : "观战此人", selected ? ActionInk : Ink);
+                    meter.Watch.targetGraphic.color = selected ? ActionColor : ControlColor;
+                    meter.Watch.interactable = !service.Busy && !selected;
                 }
-                float blend = UiMotion.Ease((Time.unscaledTime - meter.MotionStart) / UiMotion.Duration);
-                meter.Shown = Mathf.Lerp(meter.StartValue, meter.TargetValue, blend);
-                bool visible = target < 1f;
-                if (meter.Root.activeSelf != visible) meter.Root.SetActive(visible);
-                meter.Name.rectTransform.sizeDelta = new Vector2(535f, visible ? 32f : 58f);
-                if (!visible) continue;
-                meter.Fill.gameObject.SetActive(meter.Shown > 0f);
-                meter.Fill.sizeDelta = new Vector2(Mathf.Max(MeterHeight, MeterWidth * meter.Shown), MeterHeight);
+                float target = Mathf.Clamp01(players[i].DownloadProgress ?? 1f);
+                float shown = meter.Motion.Sample(target);
+                bool visible = target < 1f || (meter.Root.activeSelf && shown < 1f);
+                ShowPanel(meter.Root, visible);
+                var opacity = meter.Root.GetComponent<CanvasGroup>();
+                meter.Name.rectTransform.sizeDelta = new Vector2(535f, Mathf.Lerp(58f, 32f, opacity == null ? 0f : opacity.alpha));
+                if (!meter.Root.activeSelf) continue;
+                ShowPanel(meter.Fill.gameObject, shown > 0f);
+                meter.Fill.sizeDelta = new Vector2(Mathf.Max(MeterHeight, MeterWidth * shown), MeterHeight);
                 var player = players[i];
                 if (player.DownloadStatus == "failed")
                     Display(meter.Value, string.IsNullOrEmpty(player.DownloadError) ? "安装失败" : Preview(player.DownloadError, 20));
@@ -576,13 +780,13 @@ namespace AdofaiLANOnline
                 else if (player.DownloadStatus == "pending")
                     Display(meter.Value, "等待下载");
                 else
-                    Display(meter.Value, $"下载中 {Mathf.FloorToInt(target * 100f)}%");
+                    Display(meter.Value, $"下载中 {Mathf.FloorToInt(shown * 100f)}%");
             }
         }
 
-        private static void ClearRows(System.Collections.Generic.List<GameObject> rows)
+        private void ClearRows(List<GameObject> rows)
         {
-            foreach (var row in rows) { row.SetActive(false); Destroy(row); }
+            foreach (var row in rows) ShowPanel(row, false, retire: true);
             rows.Clear();
         }
 

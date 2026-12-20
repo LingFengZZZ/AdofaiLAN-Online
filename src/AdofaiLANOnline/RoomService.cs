@@ -124,6 +124,7 @@ namespace AdofaiLANOnline
                         _client = client;
                         Nickname = name;
                         CurrentRoom = client.InitialRoom;
+                        SyncSelectedWatchPlayer(CurrentRoom);
                         Save(CurrentRoom);
                         _round = client.InitialRound;
                         BeginDownload(client, client.InitialOffer, CurrentRoom.ChartHash, scoreDirectory);
@@ -170,6 +171,8 @@ namespace AdofaiLANOnline
             _round = _lastStart = _lastRelease = _withdrawnRound = 0;
             _startPending = _readySent = false;
             ResetLocalResults();
+            ResetReplayState();
+            _selectedWatchPlayer = "";
             CancelDownload();
             if (server != null) server.Stop(); // No network reads/writes or thread joins; closes sockets to interrupt workers.
             if (client != null) client.Close(); // EOF is a normal, authoritative leave on the server.
@@ -222,7 +225,8 @@ namespace AdofaiLANOnline
 
         internal void FailChartStart(string reason)
         {
-            if (_server != null) EndRound();
+            if (IsSpectator) ReturnToRoom();
+            else if (_server != null) EndRound();
             else ReturnToRoom();
             Error = reason;
         }
@@ -264,6 +268,7 @@ namespace AdofaiLANOnline
             _lastRelease = 0;
             _readySent = false;
             ResetLocalResults();
+            ResetReplayState();
         }
 
         public bool MarkReady()
@@ -320,6 +325,7 @@ namespace AdofaiLANOnline
                     string type = Wire.Text(msg, "t", 16);
                     if (type == "progress") AcceptProgress(msg, _lastRelease);
                     else if (type == "accuracy") AcceptAccuracy(msg, _lastRelease);
+                    else if (type == "replay") AcceptReplay(msg, _lastRelease);
                     else if (type == "moveRoom" || type == "moveFail") HandleHostMigration(msg);
                     else throw Wire.Bad();
                 }
@@ -367,9 +373,12 @@ namespace AdofaiLANOnline
                 case "room":
                     var state = LanClient.Parse(message, room.Ip, room.Port, out int round);
                     if (state.ChartHash != room.ChartHash || round < _round) throw Wire.Bad();
-                    if (Watching && (!state.RoundOccupied || round != _round) && Results == null) FinishWatching();
+                    // The host publishes a room-state snapshot just before the results frame.
+                    // A non-occupied round alone is not proof that the watcher may leave yet.
+                    if (Watching && round != _round && Results == null) FinishWatching();
                     _round = round;
                     CurrentRoom = state;
+                    SyncSelectedWatchPlayer(state);
                     Save(state);
                     break;
                 case "start":
@@ -400,6 +409,7 @@ namespace AdofaiLANOnline
                 case "results": AcceptResults(message); break;
                 case "progress": AcceptProgress(message, _lastRelease); break;
                 case "accuracy": AcceptAccuracy(message, _lastRelease); break;
+                case "replay": AcceptReplay(message, _lastRelease); break;
                 default: throw Wire.Bad();
             }
         }
@@ -410,8 +420,9 @@ namespace AdofaiLANOnline
             _withdrawnRound = 0;
             _readySent = false;
             ResetLocalResults();
+            ResetReplayState();
             Error = "";
-            if (IsSpectator) { WatchStarted?.Invoke(); return; }
+            if (IsSpectator) WatchStarted?.Invoke();
             GameStarted?.Invoke(LocalChartPath, judgment);
         }
 

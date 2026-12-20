@@ -11,7 +11,8 @@ namespace AdofaiLANOnline
         internal static LobbyUI Instance;
         private const float PageWidth = 1440f;
         private const float PageHeight = 900f;
-        private const float MotionDuration = UiMotion.Duration;
+        private const float MotionDuration = 0.28f;
+        private CanvasGroup _headerMotion;
         private enum Page { Main, Create, Add, Room, Settings, Watch }
 
         private GameObject _root;
@@ -34,8 +35,8 @@ namespace AdofaiLANOnline
         private GameObject _createForm, _addForm, _roomView, _passwordDialog;
         private ScrollRect _roomScroll, _playerScroll;
         private RectTransform _roomContent, _playerContent;
-        private readonly List<GameObject> _roomRows = new List<GameObject>();
-        private readonly List<GameObject> _playerRows = new List<GameObject>();
+        private readonly Dictionary<string, GameObject> _roomRows = new Dictionary<string, GameObject>();
+        private readonly Dictionary<string, DownloadMeter> _playerRows = new Dictionary<string, DownloadMeter>();
         private readonly Dictionary<string, Button> _judgmentButtons = new Dictionary<string, Button>();
         private Sprite _backgroundSprite;
         private Texture2D _backgroundTexture;
@@ -62,6 +63,8 @@ namespace AdofaiLANOnline
             UnsubscribeWatchEvents();
             if (Instance == this) Instance = null;
             if (_root != null) Destroy(_root);
+            if (_shellSprite != null) Destroy(_shellSprite);
+            if (_shellTexture != null) Destroy(_shellTexture);
             if (_eye != null) Destroy(_eye);
             if (_eyeTexture != null) Destroy(_eyeTexture);
             if (_capsule != null) Destroy(_capsule);
@@ -169,9 +172,10 @@ namespace AdofaiLANOnline
             if (_transitioning || _resultsVisible) return;
             if (!_built) Build();
             if (_root == null) return;
-            _lobbyInput.interactable = true;
-            _root.SetActive(true);
+            if (IsOpen) return;
             SetPageImmediate(service != null && service.CurrentRoom != null ? Page.Room : Page.Main);
+            ShowPanel(_root, true);
+            RefreshLobby();
         }
 
 
@@ -182,16 +186,22 @@ namespace AdofaiLANOnline
         internal void OpenBehindWipe()
         {
             if (!_built) Build();
-            _lobbyInput.interactable = false;
-            _root.SetActive(true);
             SetPageImmediate(RoomService.Instance.CurrentRoom == null ? Page.Main : Page.Room);
+            ShowPanel(_root, true);
+            _lobbyInput.interactable = false;
+            RefreshLobby();
         }
 
         internal void HideBehindWipe()
         {
             ChartSelection.SetDropEnabled(false);
             if (_passwordDialog != null) ClosePassword();
-            if (_root != null) _root.SetActive(false);
+            if (_root != null)
+            {
+                _shellMoving = false;
+                _panelMotions.Remove(_root);
+                _root.SetActive(false);
+            }
         }
 
         internal void EndTransition()
@@ -213,7 +223,8 @@ namespace AdofaiLANOnline
             var scaler = _root.GetComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(PageWidth, PageHeight);
-            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+            scaler.matchWidthOrHeight = 0.5f;
             _lobbyInput = _root.GetComponent<CanvasGroup>();
             _lobbyInput.blocksRaycasts = true;
             _lobbyInput.interactable = true;
@@ -244,7 +255,7 @@ namespace AdofaiLANOnline
             BuildSecondary();
             _mainMotion = _mainPage.gameObject.AddComponent<CanvasGroup>();
             _secondaryMotion = _secondaryPage.gameObject.AddComponent<CanvasGroup>();
-            _secondaryStatus = Copy("", _secondaryPage, 228, 82, 1040, 48, 14, Muted);
+            _secondaryStatus = Copy("", _headerMotion.transform, 228, 82, 1040, 48, 14, Muted);
             _passwordStatus = Copy("", _passwordDialog.transform, 430, 414, 490, 25, 13, Muted, TextAnchor.MiddleCenter);
             _page = _targetPage = Page.Main;
             SetPageImmediate(Page.Main);
@@ -253,7 +264,9 @@ namespace AdofaiLANOnline
 
         private void BuildShell()
         {
-            var shellImage = Surface("SharedShell", _root.transform, ShellColor, 0, 0, PageWidth, PageHeight);
+            var shellImage = Surface("SharedShell", _root.transform, SharedShellColor, 0, 0, PageWidth, PageHeight);
+            _shellSprite = BuildRounded(ShellCorner, 256, out _shellTexture);
+            shellImage.sprite = _shellSprite;
             _shell = shellImage.rectTransform;
             _shell.anchorMin = _shell.anchorMax = _shell.pivot = new Vector2(.5f, .5f);
             _shell.anchoredPosition = Vector2.zero;
@@ -302,8 +315,11 @@ namespace AdofaiLANOnline
         {
             _secondaryPage = Node("SecondaryPage", _pageHost);
             Fill(_secondaryPage);
-            _formHint = Copy("", _secondaryPage, 42, 34, 780, 40, 24, Ink, bold: true);
-            _backButton = Click("‹  返回大厅", _secondaryPage, 42, 84, 164, 46, Back);
+            var header = Node("SecondaryHeader", _secondaryPage);
+            Fill(header);
+            _headerMotion = header.gameObject.AddComponent<CanvasGroup>();
+            _formHint = Copy("", header, 42, 34, 780, 40, 24, Ink, bold: true);
+            _backButton = Click("‹  返回大厅", header, 42, 84, 164, 46, Back);
             BuildCreateForm();
             BuildAddForm();
             BuildRoomView();
@@ -401,6 +417,8 @@ namespace AdofaiLANOnline
             _playerScroll = Scroller("PlayerList", _roomView.GetComponent<RectTransform>(), 492, 132, 776, 414);
             _playerContent = _playerScroll.content;
             _startButton = Click("载入谱面", _roomView.transform, 984, 560, 312, 46, StartGame, true);
+            _startButton.gameObject.SetActive(false);
+            _settingsButton.gameObject.SetActive(false);
             BuildWatchPage();
             BuildRoomTools();
             _passwordDialog = BuildPasswordDialog();

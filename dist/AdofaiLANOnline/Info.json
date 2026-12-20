@@ -2,7 +2,7 @@
   "Id": "AdofaiLANOnline",
   "DisplayName": "AdofaiLANOnline",
   "Author": "local",
-  "Version": "0.5.1",
+  "Version": "0.6.0",
   "AssemblyName": "AdofaiLANOnline.dll",
   "EntryMethod": "AdofaiLANOnline.Plugin.Setup"
 }

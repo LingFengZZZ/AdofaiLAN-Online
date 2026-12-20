@@ -12,10 +12,18 @@ namespace AdofaiLANOnline
         private ScrollRect _watchScroll;
         private RectTransform _watchContent;
         private Text _watchMeta;
-        private readonly List<GameObject> _watchRows = new List<GameObject>();
+        private sealed class WatchRow
+        {
+            internal GameObject Root, Eye;
+            internal RectTransform Fill;
+            internal Text Name, Status, Progress, Accuracy;
+            internal readonly ProgressMotion Motion = new ProgressMotion();
+        }
+        private readonly Dictionary<string, WatchRow> _watchRows = new Dictionary<string, WatchRow>();
         private readonly Dictionary<string, float> _watchProgress = new Dictionary<string, float>(StringComparer.Ordinal);
         private readonly Dictionary<string, AccuracySnapshot> _watchAccuracy = new Dictionary<string, AccuracySnapshot>(StringComparer.Ordinal);
-        private string _watchKey;
+        private string _watchRoom;
+        private bool _resetWatchRows;
         private bool _watchSubscribed;
 
         private GameObject _transferGroup, _transferMenu;
@@ -72,7 +80,7 @@ namespace AdofaiLANOnline
         {
             _watchProgress.Clear();
             _watchAccuracy.Clear();
-            _watchKey = null;
+            _resetWatchRows = true;
         }
 
         private void OnWatchProgress(string player, float progress)
@@ -101,51 +109,66 @@ namespace AdofaiLANOnline
             if (_watchPage == null || room == null) return;
             Display(_watchMeta, Preview(room.Name, 36) + "  ·  " + Preview(room.ChartTitle, 44) +
                 (string.IsNullOrWhiteSpace(room.ChartArtist) ? "" : "  ·  " + Preview(room.ChartArtist, 32)));
-            _watchContent.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(478f, room.Players.Count * 66f));
-            var key = new System.Text.StringBuilder();
-            KeyPart(key, room.Endpoint);
-            foreach (var player in room.Players)
+            if (_resetWatchRows || _watchRoom != room.Endpoint)
             {
-                KeyPart(key, player.Name);
-                key.Append(player.Spectator ? 'S' : 'P').Append(player.Playing ? 'R' : '-')
-                    .Append(player.Finished ? 'F' : '-');
-                float progress;
-                if (_watchProgress.TryGetValue(player.Name, out progress)) key.Append(progress.ToString("R"));
-                AccuracySnapshot sample;
-                if (_watchAccuracy.TryGetValue(player.Name, out sample))
-                    key.Append(WatchAccuracy(sample)).Append(sample.XAccuracy.ToString("R"));
+                _resetWatchRows = false;
+                _watchRoom = room.Endpoint;
+                foreach (var old in _watchRows.Values) ShowPanel(old.Root, false, retire: true);
+                _watchRows.Clear();
             }
-            string nextKey = key.ToString();
-            if (_watchKey == nextKey) return;
-            _watchKey = nextKey;
-            ClearRows(_watchRows);
+            _watchContent.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(478f, room.Players.Count * 66f));
             float y = 0f;
             foreach (var player in room.Players)
             {
-                var row = Surface("WatchRow", _watchContent, ControlColor, 0, y, 1248, 58);
-                _watchRows.Add(row.gameObject);
-                var name = Copy(Preview(player.Name, 34), row.transform, 20, 0, 230, 58, 17, Ink);
-                if (player.Spectator) AddEye(name);
+                if (!_watchRows.TryGetValue(player.Name, out var row))
+                {
+                    var root = Surface("WatchRow", _watchContent, ControlColor, 0, y, 1248, 58).transform;
+                    var track = MeterPart("Track", root, 25, FieldColor);
+                    Place(track, 460, 25, 360, MeterHeight);
+                    row = new WatchRow
+                    {
+                        Root = root.gameObject,
+                        Name = Copy(Preview(player.Name, 34), root, 20, 0, 230, 58, 17, Ink),
+                        Status = Copy("", root, 272, 0, 170, 58, 15, Muted),
+                        Fill = MeterPart("Fill", track, 0, ActionInk),
+                        Progress = Copy("", root, 832, 0, 72, 58, 14, Muted, TextAnchor.MiddleLeft, true),
+                        Accuracy = Copy("", root, 908, 0, 220, 58, 18, Accent, TextAnchor.MiddleLeft, true)
+                    };
+                    row.Fill.gameObject.SetActive(false);
+                    _watchRows[player.Name] = row;
+                    ShowPanel(row.Root, true, entering: true);
+                }
+                else MoveRow(row.Root, y);
+                if (player.Spectator && row.Eye == null)
+                {
+                    row.Eye = AddEye(row.Name);
+                    ShowPanel(row.Eye, true, entering: true);
+                }
+                else ShowPanel(row.Eye, player.Spectator);
                 string status = player.Spectator ? "观战" : player.Finished ? "已完成" : player.Playing ? "游玩中" : "等待";
-                Copy(status, row.transform, 272, 0, 170, 58, 15, player.Spectator ? Accent : Muted);
+                ChangeLabel(row.Status, status, player.Spectator ? Accent : Muted);
                 float progress;
                 if (!_watchProgress.TryGetValue(player.Name, out progress))
-                    progress = player.Finished ? 1f : player.Playing ? 0f : 0f;
-                progress = Mathf.Clamp01(progress);
-                var track = MeterPart("Track", row.transform, 25, FieldColor);
-                Place(track, 460, 25, 360, MeterHeight);
-                if (progress > 0f)
-                {
-                    var fill = MeterPart("Fill", track, 0, ActionInk);
-                    fill.sizeDelta = new Vector2(Mathf.Max(MeterHeight, 360f * progress), MeterHeight);
-                }
-                Copy(WatchProgressText(progress), row.transform, 832, 0, 72, 58, 14, Muted, TextAnchor.MiddleLeft, true);
+                    progress = player.Finished ? 1f : 0f;
+                progress = row.Motion.Sample(Mathf.Clamp01(progress));
+                ShowPanel(row.Fill.gameObject, progress > 0f);
+                row.Fill.sizeDelta = new Vector2(Mathf.Max(MeterHeight, 360f * progress), MeterHeight);
+                Display(row.Progress, WatchProgressText(progress));
                 AccuracySnapshot sample;
                 _watchAccuracy.TryGetValue(player.Name, out sample);
-                Copy(WatchAccuracy(sample), row.transform, 908, 0, 220, 58, 18, Accent, TextAnchor.MiddleLeft, true);
+                Display(row.Accuracy, WatchAccuracy(sample));
                 y += 66f;
             }
-            _watchScroll.verticalNormalizedPosition = 1f;
+            if (_watchRows.Count <= room.Players.Count) return;
+            foreach (var name in new List<string>(_watchRows.Keys))
+            {
+                bool present = false;
+                foreach (var player in room.Players)
+                    if (player.Name == name) { present = true; break; }
+                if (present) continue;
+                ShowPanel(_watchRows[name].Root, false, retire: true);
+                _watchRows.Remove(name);
+            }
         }
 
         private void ToggleSpectator()
@@ -179,7 +202,7 @@ namespace AdofaiLANOnline
             _selectedTransferName = null;
             _transferMenuKey = null;
             ShowTransferMenu(false);
-            _transferGroup.SetActive(editing);
+            ShowPanel(_transferGroup, editing);
             if (_transferDropdown != null)
                 Display(_transferDropdown.GetComponentInChildren<Text>(true), "请选择房间成员");
         }
@@ -195,14 +218,8 @@ namespace AdofaiLANOnline
         {
             _menuOpen = show;
             if (_transferMenu == null) return;
-            if (!show)
-            {
-                _transferMenu.SetActive(false);
-                return;
-            }
-            RebuildTransferMenu();
-            _transferMenu.SetActive(true);
-            _transferMenu.transform.SetAsLastSibling();
+            if (show) RebuildTransferMenu();
+            ShowPanel(_transferMenu, show);
         }
 
         private void RebuildTransferMenu()
@@ -216,7 +233,7 @@ namespace AdofaiLANOnline
             {
                 if (player.Name == service.LocalPlayerName) continue;
                 candidates.Add(player);
-                key += player.Name.Length + ":" + player.Name + ";";
+                key += player.Name.Length + ":" + player.Name + (player.IsHost ? "H" : player.Spectator ? "S" : "P");
             }
             if (_selectedTransferName != null)
             {
@@ -227,21 +244,27 @@ namespace AdofaiLANOnline
             }
             if (_menuOpen && _transferMenuKey == key && _transferMenuItems.Count != 0) return;
             _transferMenuKey = key;
+            var oldScroll = _transferMenu.GetComponentInChildren<ScrollRect>(true);
+            float offset = oldScroll == null ? 0f : oldScroll.content.anchoredPosition.y;
             ClearRows(_transferMenuItems);
             float height = Mathf.Min(236f, Mathf.Max(46f, candidates.Count * 38f + 8f));
             Place((RectTransform)_transferMenu.transform, 140, 672f - height, 520, height);
             var background = Surface("TransferMenuBg", _transferMenu.transform, ControlColor, 0, 0, 520, height);
             _transferMenuItems.Add(background.gameObject);
+            ShowPanel(background.gameObject, true, entering: true);
             if (candidates.Count == 0)
             {
                 var empty = Copy("暂无其他成员", _transferMenu.transform, 16, 10, 488, 26, 14, Muted);
                 _transferMenuItems.Add(empty.gameObject);
+                ShowPanel(empty.gameObject, true, entering: true);
                 return;
             }
             var scroll = Scroller("TransferOptions", (RectTransform)_transferMenu.transform, 4, 4, 512, height - 8f);
             _transferMenuItems.Add(scroll.gameObject);
+            ShowPanel(scroll.gameObject, true, entering: true);
             var content = scroll.content;
             content.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(height - 8f, candidates.Count * 38f));
+            content.anchoredPosition = new Vector2(0f, Mathf.Clamp(offset, 0f, content.sizeDelta.y - height + 8f));
             float y = 0f;
             foreach (var player in candidates)
             {
@@ -258,7 +281,6 @@ namespace AdofaiLANOnline
                     (player.IsHost ? "  ·  房主" : player.Spectator ? "  ·  观战" : ""),
                     row.transform, 14, 0, 480, 36, 15, Ink, TextAnchor.MiddleLeft);
                 Fill(label.rectTransform, 14, 0, 14, 0);
-                _transferMenuItems.Add(row.gameObject);
                 y += 38f;
             }
         }
@@ -285,8 +307,8 @@ namespace AdofaiLANOnline
         private void RefreshRoomTools(RoomService service, RoomSnapshot room)
         {
             if (_transferGroup == null) return;
-            bool editing = _page == Page.Settings && room != null && room.IsHost;
-            if (_transferGroup.activeSelf != editing) _transferGroup.SetActive(editing);
+            bool editing = (_page == Page.Settings || _targetPage == Page.Settings) && room != null && room.IsHost;
+            ShowPanel(_transferGroup, editing);
             if (!editing) { if (_menuOpen) ShowTransferMenu(false); return; }
             int candidates = 0;
             foreach (var player in room.Players)
@@ -305,10 +327,11 @@ namespace AdofaiLANOnline
             if (_menuOpen) RebuildTransferMenu();
         }
 
-        private void AddEye(Text nickname)
+        private GameObject AddEye(Text nickname)
         {
-            if (nickname == null || _eye == null) BuildEyeSprite();
-            if (_eye == null) return;
+            if (nickname == null) return null;
+            if (_eye == null) BuildEyeSprite();
+            if (_eye == null) return null;
             var parent = nickname.transform.parent;
             var rect = Node("SpectatorEye", parent);
             float width = Mathf.Clamp(nickname.preferredWidth, 18f, 420f);
@@ -318,6 +341,7 @@ namespace AdofaiLANOnline
             image.color = Accent;
             image.raycastTarget = false;
             image.preserveAspect = true;
+            return rect.gameObject;
         }
 
         private void BuildEyeSprite()

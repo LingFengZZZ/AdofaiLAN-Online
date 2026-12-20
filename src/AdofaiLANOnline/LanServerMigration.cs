@@ -20,6 +20,7 @@ namespace AdofaiLANOnline
         private bool _incomingReady;
         private readonly HashSet<string> _incomingExpected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, bool> _incomingSpectators = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _incomingWatchTargets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         internal bool Transferring
         {
@@ -51,10 +52,12 @@ namespace AdofaiLANOnline
                 if (string.Equals(player.Name, _hostName, StringComparison.OrdinalIgnoreCase))
                 {
                     _hostSpectator = player.Spectator;
+                    _hostWatchTarget = player.WatchTarget;
                     continue;
                 }
                 _incomingExpected.Add(player.Name);
                 _incomingSpectators[player.Name] = player.Spectator;
+                _incomingWatchTargets[player.Name] = player.WatchTarget;
             }
             if (_incomingExpected.Count == 0) throw new RoomException("没有需要迁移的成员。");
         }
@@ -96,9 +99,10 @@ namespace AdofaiLANOnline
             }
         }
 
-        private bool AdmitMover(JObject request, string name, out bool watch)
+        private bool AdmitMover(JObject request, string name, out bool watch, out string watchTarget)
         {
             watch = false;
+            watchTarget = "";
             if (_incomingMove == null || _incomingReady || string.IsNullOrEmpty(name)) return false;
             string move = Wire.HexField(request, "move", 64);
             if (!string.Equals(move, _incomingMove, StringComparison.Ordinal)) return false;
@@ -110,6 +114,7 @@ namespace AdofaiLANOnline
             if (match == null) return false;
             _incomingExpected.Remove(match);
             if (_incomingSpectators.TryGetValue(match, out watch)) _incomingSpectators.Remove(match);
+            if (_incomingWatchTargets.TryGetValue(match, out watchTarget)) _incomingWatchTargets.Remove(match);
             return true;
         }
 

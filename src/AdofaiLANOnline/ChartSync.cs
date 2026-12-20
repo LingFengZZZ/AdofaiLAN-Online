@@ -49,7 +49,7 @@ namespace AdofaiLANOnline
                 // 同步模式（房主设定）强制无敌；竞速模式沿用玩家自己的 No Fail 设置。
                 var forcedNoFail = RoomService.Instance == null || RoomService.Instance.CurrentRoom == null
                     ? true
-                    : RoomService.Instance.CurrentRoom.SyncMode;
+                    : RoomService.Instance.IsSpectator || RoomService.Instance.CurrentRoom.SyncMode;
                 var previousPractice = GCS.practiceMode;
                 var previousScene = GCS.sceneToLoad;
                 var previousPaths = GCS.customLevelPaths;
